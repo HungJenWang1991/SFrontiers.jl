@@ -2,16 +2,24 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # sf_accuracy.jl
-# Accuracy diagnostics of simulated likelihoods: the optional integration check. After an MCI or MSLE fit
-# with `sfmodel_fit(..., integration_check = true)`, the simulated log-likelihood is evaluated again at
-# the estimate with four times the draws, and the one-step parameter shift −V·(g_4S − g_S) that the larger
-# draw set implies is expressed in standard errors. Each part reads OK, CAUTION or FAIL against thresholds that
-# are heuristics. The check runs once after the fit and does not re-estimate. The shape-range check compares
-# the estimated shape of MCI Gamma, Weibull and Lomax fits under the default transformation rule, and of MSLE
-# Lomax fits, with the thresholds of SF_SHAPE_RANGES and prints a warning below them. sf_warn_lomax_mean
-# prints the warning for Lomax marginal effects that are NaN where the mean does not exist. A fit with
-# `shape_warning = false` prints neither warning; the verdict is stored either way. Loaded before the
-# backends.
+# Accuracy diagnostics of simulated likelihoods. The integration check: after an MCI or MSLE fit, the simulated
+# log-likelihood is evaluated again at the estimate with four times the draws, and the one-step parameter shift
+# −V·(g_4S − g_S) that the larger draw set implies is expressed in standard errors. Each part reads OK, CAUTION or
+# FAIL against thresholds that are heuristics. The check runs once after the fit and does not re-estimate; by
+# default (:when_flagged) only when a detector flags the fit, with `true` after every fit, and not with `false`. The
+# detectors, evaluated at the estimate of every MCI and MSLE fit: the shape-range check (the estimated shape of
+# MCI Gamma, Weibull and Lomax fits, under every transformation rule, and of MSLE Weibull and Lomax fits, against the
+# thresholds of SF_SHAPE_RANGES), the near-degeneracy check (the ratio μ/σᵤ of the truncated normal and exp(μ/2)/σ of the
+# lognormal of MCI fits, under every transformation rule, against c·√S; SF_CORNER_RANGES) and the effective
+# sample size of the JLMS/BC weights (an observation below 10; cross-sectional MCI and MSLE fits).
+# sf_accuracy_after_fit runs the check when it is due, forms the verdict stored in the result field `accuracy` and
+# prints one message for each detector that fires, which states the check's verdict and says what the user can try
+# (the effective sample size prints none when the check reads OK), or a warning when the check reads CAUTION or
+# FAIL and no detector fired. With `shape_warning = false` a fit prints only the effective-sample-size message; the
+# verdicts are stored either way. sf_warn_lomax_mean prints the warning for Lomax marginal effects that are NaN
+# where the mean does not exist. sf_copula_boundary and sf_copula_table_note name the copulas whose independence
+# lies on the boundary of the parameter space, for lrtest and for the note under the copula table of a fit. Loaded
+# before the backends.
 
 module SFAccuracy
 
@@ -20,10 +28,14 @@ using ..SFRedflag: sf_fatal_error, sf_out_of_memory
 using ..SFDraws: sf_halton_period
 using Printf: @sprintf
 
-export SF_INTEGRATION_DEFAULTS, sf_integration_settings, sf_integration_unavailable, sf_integration_verdict,
-       sf_run_integration_check, sf_integration_line
-export SF_SHAPE_RANGES, sf_shape_entry, sf_values_below, sf_print_warning, sf_shape_check
-export sf_warn_lomax_mean
+export SF_INTEGRATION_DEFAULTS, sf_integration_settings, sf_integration_runs, sf_integration_unavailable,
+       sf_integration_verdict, sf_run_integration_check, sf_integration_line, sf_loglik_change_text
+export SF_SHAPE_RANGES, sf_shape_entry, sf_values_below, sf_print_warning, sf_print_note, sf_shape_check
+export SF_CORNER_RANGES, sf_corner_entry, sf_corner_check
+export SF_ESS_MIN, SF_MSLE_ESS_DETECTOR, sf_ess_low, sf_ess_check, sf_ess_remedy
+export sf_shape_detector, sf_corner_detector, sf_ess_detector
+export sf_accuracy_verdict, sf_accuracy_exact, sf_accuracy_messages, sf_print_accuracy, sf_accuracy_after_fit
+export sf_warn_lomax_mean, sf_copula_boundary, sf_copula_table_note
 
 """
 The default thresholds of the integration check: CAUTION from a change of 0.1 and FAIL from a change of 1 in
@@ -36,15 +48,17 @@ const SF_INTEGRATION_DEFAULTS = (ll_caution = 0.1, ll_fail = 1.0, shift_caution 
     sf_integration_settings(x) -> Union{Nothing, NamedTuple}
 
 The thresholds of the integration check from the `integration_check` option: `false` gives `nothing` (the
-check is off), `true` gives `SF_INTEGRATION_DEFAULTS`, and a NamedTuple with any of `ll_caution`, `ll_fail`,
-`shift_caution`, `shift_fail` replaces those defaults (as Float64). Each value must be finite and positive,
-and each CAUTION threshold below its FAIL threshold. Anything else is an `ArgumentError`.
+check does not run); `:when_flagged`, the default (the check runs only when the fit is flagged), and `true` give
+`SF_INTEGRATION_DEFAULTS`; a NamedTuple with any of `ll_caution`, `ll_fail`, `shift_caution`, `shift_fail`
+replaces those defaults (as Float64). Each value must be finite and positive, and each CAUTION threshold below
+its FAIL threshold. Anything else is an `ArgumentError`. When the check runs: `sf_integration_runs`.
 """
 function sf_integration_settings(x)
     x === false && return nothing
-    x === true && return SF_INTEGRATION_DEFAULTS
-    x isa NamedTuple || throw(ArgumentError("`integration_check` must be false, true, or a NamedTuple with " *
-                                            "any of ll_caution, ll_fail, shift_caution, shift_fail."))
+    (x === true || x === :when_flagged) && return SF_INTEGRATION_DEFAULTS
+    x isa NamedTuple || throw(ArgumentError("`integration_check` must be true, false, :when_flagged, or a " *
+                                            "NamedTuple with any of ll_caution, ll_fail, shift_caution, " *
+                                            "shift_fail."))
     for (k, v) in pairs(x)
         haskey(SF_INTEGRATION_DEFAULTS, k) ||
             throw(ArgumentError("`integration_check` has the unknown key $k; the keys are ll_caution, " *
@@ -61,6 +75,15 @@ function sf_integration_settings(x)
                             "$(s.shift_caution) and $(s.shift_fail)."))
     return s
 end
+
+"""
+    sf_integration_runs(x, flagged::Bool) -> Bool
+
+Whether the integration check runs after a fit with the `integration_check` option `x` (one that
+`sf_integration_settings` accepts): never for `false`; for `:when_flagged` only when a detector fired
+(`flagged`); always for `true` and for a NamedTuple of thresholds.
+"""
+sf_integration_runs(x, flagged::Bool) = x !== false && (x !== :when_flagged || flagged)
 
 """
     sf_integration_unavailable(method, N) -> Union{Nothing, String}
@@ -225,18 +248,31 @@ function sf_run_integration_check(settings::NamedTuple; S::Integer, n_obs::Integ
 end
 
 """
+    sf_loglik_change_text(x::Real) -> String
+
+The change of the log-likelihood from S to 4S draws as the check's line in the results table, the warning on the
+check alone and the `simulation` line and warnings of `lrtest` and `sf_vs_ols` print it: below 100 in absolute
+value with four decimals (0.0007, -0.0383, 1.2234); from 100 on with six significant digits (123.457, -3362.12,
+1.63981e12), rounded in decimal ("%.5e"), so that the shortest form of the rounded value has no binary
+remainder. A value that is not finite prints as it is. The stored value is not rounded.
+"""
+sf_loglik_change_text(x::Real) = (isfinite(x) && abs(x) >= 100) ? string(parse(Float64, @sprintf("%.5e", x))) :
+                                                                 string(round(x; digits = 4))
+
+"""
     sf_integration_line(ic) -> String
 
 The text that the results table prints after "Integration check: " for the result `ic` of the integration
-check. When the shift is computed, the text ends with the largest shift in standard errors and the
-parameter it belongs to, with that parameter's estimate and its value after the shift in the four decimals
-of the table's Coef. column, for example "largest shift: 0.18 SE, x1 from 0.9120 to 0.9053".
+check. The change of the log-likelihood prints as `sf_loglik_change_text` gives it. When the shift is computed,
+the text ends with the largest shift in standard errors and the parameter it belongs to, with that parameter's
+estimate and its value after the shift in the four decimals of the table's Coef. column, for example
+"largest shift: 0.18 SE, x1 from 0.9120 to 0.9053".
 """
 function sf_integration_line(ic)
     ic.status === :not_available && return "not available ($(ic.reason))"
     ic.status === :error && return "error ($(ic.reason))"
     S, S4 = ic.n_draws, ic.n_draws_check
-    Δ = round(ic.delta_loglik; digits = 4)
+    Δ = sf_loglik_change_text(ic.delta_loglik)
     ic.shift_available ||
         return "$(ic.status), log-likelihood only (log-likelihood change from $S to $S4 draws: $Δ; " *
                "shift not computed: $(ic.shift_note))"
@@ -245,29 +281,37 @@ function sf_integration_line(ic)
            "$(@sprintf("%.4f", ic.max_shift_estimate)) to $(@sprintf("%.4f", ic.max_shift_onestep)))"
 end
 
-# Shape ranges where the default MCI transformation rule (and MSLE at the default draws, for the
-# Lomax) is unreliable: below the threshold, the simulated log-likelihood of a sample of 500
-# observations at the default 4,096 draws can lie more than 1 nat from the exact value (manual:
-# "Shape ranges where MCI is unreliable"). The Gamma and Weibull thresholds leave out the samples with an
-# observation beyond the reach of the draws. For MSLE and the Lomax no shape up to 100 kept every sample
+# Shape ranges where MCI (and MSLE at the default draws, for the Weibull and the Lomax) may be less accurate: below the
+# threshold, the simulated log-likelihood of a sample of 500 observations at the default 4,096 draws can lie
+# more than 1 nat from the exact value (manual: "Shape ranges where MCI may be less accurate"). An MCI row
+# applies under every transformation rule: the spike near zero and the heavy tail belong to the distribution, so
+# a small shape is hard to simulate under every rule, and the rule decides only how small it has to be. The
+# thresholds were found under :expo_rule for the Gamma and the Weibull and under :logistic_1_rule for the
+# Lomax; :logistic_2_rule copes with smaller shapes, so a fit under it is often accurate below them, which the
+# integration check then shows. The Gamma and Weibull thresholds leave out the samples with an
+# observation beyond the reach of the draws. MSLE has the same threshold for the Weibull, whose small shapes
+# give a heavy tail as well. For MSLE and the Lomax no shape up to 100 kept every sample
 # within 1 nat at 4,096 draws; its threshold is the one found at 8,192 draws.
 const SF_SHAPE_RANGES = (
-    (method = :MCI,  family = :Gamma,   parameter = :k,     rule = :expo_rule,       threshold = 0.6),
-    (method = :MCI,  family = :Weibull, parameter = :k,     rule = :expo_rule,       threshold = 1.0),
-    (method = :MCI,  family = :Lomax,   parameter = :alpha, rule = :logistic_1_rule, threshold = 3.0),
-    (method = :MSLE, family = :Lomax,   parameter = :alpha, rule = nothing,          threshold = 30.0),
+    (method = :MCI,  family = :Gamma,   parameter = :k,     threshold = 0.6),
+    (method = :MCI,  family = :Weibull, parameter = :k,     threshold = 1.0),
+    (method = :MCI,  family = :Lomax,   parameter = :alpha, threshold = 3.0),
+    (method = :MSLE, family = :Weibull, parameter = :k,     threshold = 1.0),
+    (method = :MSLE, family = :Lomax,   parameter = :alpha, threshold = 30.0),
 )
 
 """
     sf_shape_entry(method::Symbol, family::Symbol, rule) -> Union{Nothing, NamedTuple}
 
-The row of `SF_SHAPE_RANGES` for `method`, `family` and the transformation rule `rule` (`nothing` for MSLE), or
-`nothing` when the table has none. The MCI rows name the default rules, so a fit under another rule gets
-`nothing` and an explicitly passed default rule matches.
+The row of `SF_SHAPE_RANGES` for `method` and `family` with the transformation rule `rule` of the fit (`nothing`
+for MSLE) in the field `rule`: `(method, family, parameter, rule, threshold)`, or `nothing` when the table has no
+such row. An MCI row applies under every rule, with the same threshold.
 """
 function sf_shape_entry(method::Symbol, family::Symbol, rule)
     for row in SF_SHAPE_RANGES
-        row.method === method && row.family === family && row.rule === rule && return row
+        row.method === method && row.family === family &&
+            return (method = method, family = family, parameter = row.parameter, rule = rule,
+                    threshold = row.threshold)
     end
     return nothing
 end
@@ -324,62 +368,390 @@ function _sf_shape_clause(vb, all_equal::Bool, t)
            "($(_sf_share_text(vb)); smallest $(_sf_below_text(vb.min_value, t)))"
 end
 
-# The two sentences that every shape-range warning carries: after the value, that it is about the method at such
-# shapes; at the end, how to turn it off.
-const _SF_SHAPE_QUALIFIER = "This warning flags a potential numerical issue; it does not establish that this " *
-    "fit is affected. "
+"""
+    sf_print_note(text::AbstractString)
+
+Print the note `text`, which begins with "Note", on a line of its own, whatever `show_table` and `verbose` are.
+"""
+sf_print_note(text::AbstractString) = printstyled(text, "\n"; color = :normal)
+
+# The sentences that end the shape-range and near-degeneracy messages: how to turn them off ("This note" in the note form,
+# sf_accuracy_messages).
 const _SF_SHAPE_OFF = "This warning may be turned off with sfmodel_fit(..., shape_warning = false); the " *
     "result still records the shape check in result.shape_check."
+const _SF_CORNER_OFF = "This warning may be turned off with sfmodel_fit(..., shape_warning = false); the " *
+    "result still records the near-degeneracy check in result.accuracy."
 
-# The warning of each row of SF_SHAPE_RANGES, with its value clause.
-function _sf_shape_message(entry, clause::AbstractString)
+# How a message names the transformation rule `rule` of an MCI fit whose family has the default rule `default_rule`.
+_sf_rule_text(rule, default_rule) =
+    rule === default_rule ? "the default transformation rule (:$rule)" : "the transformation rule :$rule"
+
+# The parts of the message of a row of sf_shape_entry: the subject before the value clause, the mechanism, which
+# names the rule of the fit (`default_rule`: the default rule of the family), and what the user can try, which never
+# names the rule that the fit already uses.
+function _sf_shape_parts(entry, default_rule)
     m, f = entry.method, entry.family
-    m === :MCI && f === :Gamma && return "Warning (MCI): The estimated Gamma shape parameter k $(clause). " *
-        _SF_SHAPE_QUALIFIER * "For shapes in this range the default transformation rule (:expo_rule) puts " *
-        "too few draws where the Gamma density spikes near zero, so the simulated log-likelihood, jlms and bc " *
-        "can be far from their exact values even when the fit reports convergence, and k tends to be " *
-        "estimated too high. To check this fit, use sfmodel_fit(..., integration_check = true); if the check " *
-        "fails, refit with transformation = :logistic_2_rule (the Gamma model has no method = :MSLE). " *
-        _SF_SHAPE_OFF
-    m === :MCI && f === :Weibull && return "Warning (MCI): The estimated Weibull shape parameter k $(clause). " *
-        _SF_SHAPE_QUALIFIER * "In this range the Weibull tail is heavier than the exponential tail of the " *
-        "default rule's draws (:expo_rule), so the simulated log-likelihood, jlms and bc can be far from " *
-        "their exact values even when the fit reports convergence. To check this fit, use sfmodel_fit(..., " *
-        "integration_check = true); if the check fails, refit with transformation = :logistic_2_rule or with " *
-        "method = :MSLE. " * _SF_SHAPE_OFF
-    m === :MCI && f === :Lomax && return "Warning (MCI): The estimated Lomax shape parameter α $(clause). " *
-        _SF_SHAPE_QUALIFIER * "With a tail this heavy the default transformation rule (:logistic_1_rule) " *
-        "puts few draws where observations far in the tail need them, so the simulated log-likelihood, jlms " *
-        "and bc can be far from their exact values even when the fit reports convergence. To check this fit, " *
-        "use sfmodel_fit(..., integration_check = true); if the check fails, refit with transformation = " *
-        ":logistic_2_rule. " * _SF_SHAPE_OFF
-    m === :MSLE && f === :Lomax && return "Warning (MSLE): The estimated Lomax shape parameter α $(clause). " *
-        _SF_SHAPE_QUALIFIER * "With a tail this heavy, MSLE may need substantially more draws than the " *
-        "default to approximate the exact log-likelihood accurately, even when the fit reports convergence. " *
-        "To check this fit, use sfmodel_fit(..., integration_check = true); if the check fails, refit with " *
-        "method = :MCI and transformation = :logistic_2_rule, which is generally more accurate for this " *
-        "model, or with substantially more draws. " * _SF_SHAPE_OFF
-    throw(ArgumentError("SF_SHAPE_RANGES has no warning for $m $f"))
+    subject = "The estimated $f shape parameter $(f === :Lomax ? "α" : "k")"
+    m === :MSLE && f in (:Weibull, :Lomax) && return (subject = subject,
+        mechanism = "With a tail this heavy, MSLE may need substantially more draws than the default to " *
+            "approximate the exact log-likelihood accurately, even when the fit reports convergence.",
+        remedy = "refit with method = :MCI and transformation = :logistic_2_rule, which is generally more " *
+            "accurate for this model, or with substantially more draws")
+    (m === :MCI && f in (:Gamma, :Weibull, :Lomax)) ||
+        throw(ArgumentError("SF_SHAPE_RANGES has no message for $m $f"))
+    density = f === :Gamma   ? "the Gamma density spikes near zero" :
+              f === :Weibull ? "the Weibull density spikes near zero and has a heavy tail" :
+                               "the Lomax density has a heavy tail"
+    remedy = entry.rule === :logistic_2_rule ? "refit with more draws (n_draws)" :
+             "refit with transformation = :logistic_2_rule or with more draws (n_draws)"
+    return (subject = subject,
+            mechanism = "In this range $density, and $(_sf_rule_text(entry.rule, default_rule)) may place too few " *
+                "draws there, so the simulated log-likelihood, jlms and bc may not be accurate even when the fit " *
+                "reports convergence.",
+            remedy = remedy)
 end
 
 """
-    sf_shape_check(entry, values; shape_warning::Bool = true) -> NamedTuple
+    sf_shape_check(entry, values) -> NamedTuple
 
-The shape-range verdict for the row `entry` of `SF_SHAPE_RANGES` and the estimated shape `values` (a number, or
-one value per observation). Prints the row's warning when any value lies below `entry.threshold` and
-`shape_warning` (the fit's option) is `true`, and returns
-`(method, family, parameter, rule, threshold, in_range, n_below, n, share, min_value)` either way.
+The shape-range verdict for the row `entry` (`sf_shape_entry`) and the estimated shape `values` (a number, or
+one value per observation): `(method, family, parameter, rule, threshold, in_range, n_below, n, share,
+min_value)`, with `rule` the transformation rule of the fit (`nothing` for MSLE) and `in_range` true when any
+value lies below `entry.threshold`. Nothing is printed: a fit prints the message after its integration check
+(`sf_shape_detector`, `sf_print_accuracy`).
 """
-function sf_shape_check(entry, values; shape_warning::Bool = true)
+function sf_shape_check(entry, values)
     vb = sf_values_below(values, entry.threshold)
-    in_range = vb.n_below > 0
-    if in_range && shape_warning
-        all_equal = vb.n == 1 || allequal(values)
-        sf_print_warning(_sf_shape_message(entry, _sf_shape_clause(vb, all_equal, entry.threshold)))
-    end
     return (method = entry.method, family = entry.family, parameter = entry.parameter, rule = entry.rule,
-            threshold = entry.threshold, in_range = in_range, n_below = vb.n_below, n = vb.n, share = vb.share,
-            min_value = vb.min_value)
+            threshold = entry.threshold, in_range = vb.n_below > 0, n_below = vb.n_below, n = vb.n,
+            share = vb.share, min_value = vb.min_value)
+end
+
+# The near-degeneracy check (the functions sf_corner_*; `degenerate` in the result field `accuracy`): the range of
+# MCI where the truncated normal or the lognormal is nearly a constant. The threshold was found
+# under :logistic_1_rule, the default rule of both families. That rule maps a draw t to u = s·t/(1 − t), with the
+# scale s = σᵤ for the truncated normal and s = σ (the standard deviation of ln u) for the lognormal; neither
+# follows μ. When μ/σᵤ is large, u lies within about σᵤ of μ, an interval that receives about S·(σᵤ/μ)² of the S
+# draws; for the lognormal, exp(μ/2)/σ plays the role of μ/σᵤ. MCI therefore loses accuracy once the ratio exceeds
+# about √S: in simulated samples of 500 observations the simulated log-likelihood was accurate in every sample up
+# to 0.8·√S and inaccurate in every sample from 1.5·√S. The other rules have the same scales, so a nearly
+# degenerate distribution is hard to simulate under every rule, and a row applies under every rule with the same
+# threshold: :logistic_2_rule stays accurate up to larger ratios, and :expo_rule may be less accurate already at
+# much smaller ones. The detector fires when the largest ratio at the estimate, for the variable that the
+# transformation is applied to (u* in a scaling-property model and in panel_TFE), exceeds c·√S.
+# MSLE has no row, because it draws through the inverse distribution function of the inefficiency term, so its draws
+# lie where the term lies.
+const SF_CORNER_RANGES = (
+    (method = :MCI, family = :TruncatedNormal, ratio = "μ/σᵤ",       c = 0.8),
+    (method = :MCI, family = :Lognormal,       ratio = "exp(μ/2)/σ", c = 0.8),
+)
+
+"""
+    sf_corner_entry(method::Symbol, family::Symbol, rule) -> Union{Nothing, NamedTuple}
+
+The row of `SF_CORNER_RANGES` for `method` and `family` with the transformation rule `rule` of the fit in the
+field `rule`: `(method, family, ratio, rule, c)`, or `nothing` when the table has no such row (every MSLE fit, and
+every other family). A row applies under every rule, with the same threshold.
+"""
+function sf_corner_entry(method::Symbol, family::Symbol, rule)
+    for row in SF_CORNER_RANGES
+        row.method === method && row.family === family &&
+            return (method = method, family = family, ratio = row.ratio, rule = rule, c = row.c)
+    end
+    return nothing
+end
+
+"""
+    sf_corner_check(entry, ratios, S::Integer) -> NamedTuple
+
+The corner verdict for the row `entry` (`sf_corner_entry`), the ratios at the estimate (a number, or one value
+per observation) and the fit's `S` draws per observation:
+`(method, family, ratio, rule, c, n_draws, threshold, in_range, n_above, n, share, max_value)`. `threshold` is
+c·√S and `rule` the transformation rule of the fit; `in_range` is true when a ratio exceeds the threshold (a
+ratio that is NaN counts), `n_above` of the `n` observations (the share `share`) do, and `max_value` is the
+largest ratio.
+"""
+function sf_corner_check(entry, ratios, S::Integer)
+    t = entry.c * sqrt(S)
+    v = ratios isa Real ? [Float64(ratios)] : Float64[Float64(r) for r in ratios]
+    n_above = count(r -> !(r <= t), v)
+    return (method = entry.method, family = entry.family, ratio = entry.ratio, rule = entry.rule, c = entry.c,
+            n_draws = Int(S), threshold = t, in_range = n_above > 0, n_above = n_above, n = length(v),
+            share = n_above / length(v), max_value = maximum(v))
+end
+
+# The value clause of a corner message, after the ratio's name: "= 1.06e6 exceeds 51.2, which is 0.8·√S at 4096
+# draws" when there is one ratio (or all are equal), otherwise the count beyond the threshold, its share and the
+# largest ratio. The ratio has three significant digits and the threshold four, or both as many more as it takes
+# to print the ratio above the threshold.
+function _sf_corner_clause(cv, all_equal::Bool)
+    d = 3
+    while d < 17 && !(round(cv.max_value; sigdigits = d) > round(cv.threshold; sigdigits = max(d, 4)))
+        d += 1
+    end
+    r = string(round(cv.max_value; sigdigits = d))
+    t = string(round(cv.threshold; sigdigits = max(d, 4)))
+    at = "which is $(cv.c)·√S at $(cv.n_draws) draws"
+    (cv.n == 1 || all_equal) && return "= $r exceeds $t, $at"
+    return "exceeds $t, $at, for $(cv.n_above) of $(cv.n) observations " *
+           "($(_sf_share_text((n_below = cv.n_above, n = cv.n, share = cv.share))); largest $r)"
+end
+
+# The parts of a corner message: the subject before the value clause, the mechanism, which names the rule of the fit
+# (`default_rule`: the default rule of the family), and what the user can try.
+function _sf_corner_parts(cv, default_rule)
+    tn = cv.family === :TruncatedNormal
+    return (subject = "The $(tn ? "truncated-normal" : "lognormal") ratio $(cv.ratio)",
+            mechanism = "In this range the inefficiency term is nearly a constant, and " *
+                "$(_sf_rule_text(cv.rule, default_rule)) may place too few draws where it lies, so the simulated " *
+                "log-likelihood, jlms and bc may not be accurate even when the fit reports convergence. Raising " *
+                "n_draws helps less here than changing the method.",
+            remedy = tn ? "refit with method = :MSLE, or with method = :MLE where the model has a closed-form " *
+                          "likelihood" : "refit with method = :MSLE")
+end
+
+"""
+The effective sample size below which the JLMS/BC weights of an observation are flagged. For observation i,
+ESS_i = (Σ_d w_id)² / Σ_d w_id² over its draws d, from 1 (one draw carries all the weight) to the number of
+draws. A value below 10, or one that is not finite, counts (`sf_ess_low`).
+"""
+const SF_ESS_MIN = 10.0
+
+"""
+Whether the effective sample size of MSLE fits counts as a detector: `true`, so an MSLE fit treats it as an MCI
+fit does. An observation that is low (`sf_ess_low`) flags the fit, which runs the check under
+`integration_check = :when_flagged`, and the fit prints the message that `sf_accuracy_messages` gives.
+"""
+const SF_MSLE_ESS_DETECTOR = true
+
+"""
+    sf_ess_low(e::Real) -> Bool
+
+Whether the effective sample size `e` of an observation is low: below `SF_ESS_MIN`, or not finite.
+"""
+sf_ess_low(e::Real) = !(isfinite(e) && e >= SF_ESS_MIN)
+
+"""
+    sf_ess_check(method::Symbol, ess::AbstractVector, D::Integer; detector::Bool) -> NamedTuple
+
+The effective-sample-size verdict of a fit with `D` draws per observation, from the per-observation values
+`ess`: `(method, threshold, in_range, n_below, n, share, min_value, n_draws, detector)`. `in_range` is true when
+an observation is low (`sf_ess_low`), `n_below` of the `n` observations (the share `share`) are, `min_value` is
+the smallest value, and `detector` tells whether the verdict counts as a detector (`true` for MCI and, with
+`SF_MSLE_ESS_DETECTOR`, for MSLE).
+"""
+function sf_ess_check(method::Symbol, ess::AbstractVector, D::Integer; detector::Bool)
+    v = Float64[Float64(e) for e in ess]
+    n_below = count(sf_ess_low, v)
+    return (method = method, threshold = SF_ESS_MIN, in_range = n_below > 0, n_below = n_below, n = length(v),
+            share = n_below / length(v), min_value = minimum(v), n_draws = Int(D), detector = detector)
+end
+
+"""
+    sf_ess_remedy(method::Symbol, rule = nothing; family = nothing) -> String
+
+What the effective-sample-size warning of a fit by `method` says the user can try. For MCI it depends on the
+transformation rule `rule`: a computation under `:logistic_2_rule` is not told to try it, nor is one whose rule
+the caller does not know (`nothing`). It also depends on the inefficiency family `family`. The Gamma, the Weibull
+and the Lomax have no `method = :MLE`, the Gamma has no `method = :MSLE`, and for small shapes of the Weibull and the
+Lomax MSLE is less accurate than MCI under `:logistic_2_rule`. So an MCI fit of these three families is not told to try
+another method, and an MSLE fit is told to try MCI under that rule.
+"""
+function sf_ess_remedy(method::Symbol, rule = nothing; family = nothing)
+    if family in (:Gamma, :Weibull, :Lomax)
+        method === :MCI || return "increase n_draws, or refit with method = :MCI and transformation = :logistic_2_rule"
+        (rule === nothing || rule === :logistic_2_rule) && return "increase n_draws"
+        return "increase n_draws or try transformation = :logistic_2_rule"
+    end
+    method === :MCI || return "increase n_draws, or refit with method = :MCI, or with method = :MLE where the " *
+                              "model allows it"
+    (rule === nothing || rule === :logistic_2_rule) &&
+        return "increase n_draws, or refit with method = :MSLE or :MLE where the model allows it"
+    return "increase n_draws, try transformation = :logistic_2_rule, or refit with method = :MSLE or :MLE where " *
+           "the model allows it"
+end
+
+# The parts of an effective-sample-size message: the value sentence and the remedy (`rule`: the MCI
+# transformation rule of the fit; `family`: its inefficiency family; sf_ess_remedy).
+function _sf_ess_parts(ev; rule = nothing, family = nothing)
+    text = "For $(ev.n_below) of the $(ev.n) observations, the simulated likelihood and the JLMS and BC indices " *
+           "are effectively computed from fewer than 10 of the $(ev.n_draws) draws (effective sample size below " *
+           "10; smallest $(round(ev.min_value; sigdigits = 3)))."
+    return (text = text, remedy = sf_ess_remedy(ev.method, rule; family = family))
+end
+
+"""
+    sf_shape_detector(entry, values; default_rule = nothing) -> NamedTuple
+
+A detector of a fit, here the shape-range check (`sf_corner_detector` and `sf_ess_detector` give the near-degeneracy check
+and the effective sample size): `(verdict, fires, text, remedy, off)`. `verdict` is what the result stores
+(`sf_shape_check`, `sf_corner_check`, `sf_ess_check`); `fires` tells whether the detector fired, which runs the
+check under `integration_check = :when_flagged` and prints its message (`sf_accuracy_messages`; the effective
+sample size prints none when the check reads OK); `text` is the start of the message (the
+value clause and the mechanism), `remedy` what the message says the user can try, and `off` the sentence on how to
+turn the message off ("" when `shape_warning = false` does not turn it off). `default_rule` is the default
+transformation rule of the family of an MCI fit: the message calls the rule of the fit the default rule when the two
+are the same.
+"""
+function sf_shape_detector(entry, values; default_rule = nothing)
+    v = sf_shape_check(entry, values)
+    v.in_range || return (verdict = v, fires = false, text = "", remedy = "", off = _SF_SHAPE_OFF)
+    p = _sf_shape_parts(entry, default_rule)
+    clause = _sf_shape_clause(v, values isa Real || allequal(values), entry.threshold)
+    return (verdict = v, fires = true, text = p.subject * " " * clause * ". " * p.mechanism, remedy = p.remedy,
+            off = _SF_SHAPE_OFF)
+end
+
+# The corner detector (see sf_shape_detector) for the row `entry` of sf_corner_entry.
+function sf_corner_detector(entry, ratios, S::Integer; default_rule = nothing)
+    v = sf_corner_check(entry, ratios, S)
+    v.in_range || return (verdict = v, fires = false, text = "", remedy = "", off = _SF_CORNER_OFF)
+    p = _sf_corner_parts(v, default_rule)
+    clause = _sf_corner_clause(v, ratios isa Real || allequal(ratios))
+    return (verdict = v, fires = true, text = p.subject * " " * clause * ". " * p.mechanism, remedy = p.remedy,
+            off = _SF_CORNER_OFF)
+end
+
+# The effective-sample-size detector (see sf_shape_detector) of a fit by `method` (`:MCI`, or `:MSLE` with
+# SF_MSLE_ESS_DETECTOR, which is true) with `D` draws: it fires when an observation is low. It prints no message
+# when the check reads OK (sf_accuracy_messages), and `shape_warning = false` does not turn its message off. The
+# remedy depends on the inefficiency family `family` and, for an MCI fit, on its transformation rule `rule`
+# (sf_ess_remedy).
+function sf_ess_detector(method::Symbol, ess::AbstractVector, D::Integer; rule = nothing, family = nothing)
+    counts = method === :MCI || SF_MSLE_ESS_DETECTOR
+    v = sf_ess_check(method, ess, D; detector = counts)
+    (v.in_range && counts) || return (verdict = v, fires = false, text = "", remedy = "", off = "")
+    p = _sf_ess_parts(v; rule = rule, family = family)
+    return (verdict = v, fires = true, text = p.text, remedy = p.remedy, off = "")
+end
+
+"""
+    sf_accuracy_verdict(setting, ic, detectors) -> NamedTuple
+
+The result field `accuracy` of an MCI or MSLE fit, `(status, flagged, detectors, reason)`, from the fit's
+`integration_check` option `setting`, the result `ic` of the check (`nothing` when it did not run) and the fit's
+`detectors`, `(shape, degenerate, ess)`, each a detector or `nothing` where it does not apply. `status` is the
+verdict of the check in lower case (`:ok`, `:caution` or `:fail`), or `:unverified` when the check did not run,
+is not available or ended in an error; `reason` then says why (otherwise it is ""). `flagged` tells whether a
+detector fired, and `detectors` holds their verdicts, `(shape, degenerate, ess)`. A fit without simulation has
+`sf_accuracy_exact()`.
+"""
+function sf_accuracy_verdict(setting, ic, dets)
+    shape, degenerate, ess = dets
+    _verdict(d) = d === nothing ? nothing : d.verdict
+    detectors = (shape = _verdict(shape), degenerate = _verdict(degenerate), ess = _verdict(ess))
+    flagged = any(d -> d !== nothing && d.fires, dets)
+    status, reason = if ic === nothing
+        (:unverified, setting === :when_flagged ? "integration_check = :when_flagged and the fit was not flagged" :
+                                                  "integration_check = false")
+    elseif ic.status === :not_available
+        (:unverified, "not available: " * ic.reason)
+    elseif ic.status === :error
+        (:unverified, "error: " * ic.reason)
+    else
+        (Symbol(lowercase(String(ic.status))), "")
+    end
+    return (status = status, flagged = flagged, detectors = detectors, reason = reason)
+end
+
+"""
+    sf_accuracy_exact() -> NamedTuple
+
+The field `accuracy` of a fit without simulation (`method = :MLE`): `status = :exact`, no detector.
+"""
+sf_accuracy_exact() = (status = :exact, flagged = false, detectors = (shape = nothing, degenerate = nothing, ess = nothing),
+                       reason = "")
+
+# The sentences on the integration check in the message of a detector that fired, with what the user can try
+# (`remedy`): the check reads OK (the note form), or CAUTION or FAIL; it did not run (`integration_check = false`); or
+# it is not available or ended in an error.
+function _sf_verdict_sentence(acc, ic, remedy)
+    acc.status === :ok &&
+        return "The integration check of this fit reads OK: the log-likelihood barely changes with four times as " *
+               "many draws. If you want to check further, $(remedy), and compare the results."
+    (acc.status === :caution || acc.status === :fail) &&
+        return "The integration check of this fit reads $(ic.status), so the estimates, standard errors and " *
+               "efficiency indices may not be accurate. To address this, $(remedy)."
+    notrun = "The integration check was not run for this fit ($(acc.reason)), so its accuracy has not been checked. "
+    ic === nothing && return notrun * "To check it, refit with integration_check = true; to compare, $(remedy)."
+    return notrun * "To compare, $(remedy)."
+end
+
+# The warning when the check reads CAUTION or FAIL and no detector fired; without the shift, the change in the
+# log-likelihood only.
+function _sf_check_alone_message(m::AbstractString, ic)
+    S, S4 = ic.n_draws, ic.n_draws_check
+    change = "from $S to $S4 draws the simulated log-likelihood changes by $(sf_loglik_change_text(ic.delta_loglik))"
+    shift = ic.shift_available ?
+        " and the largest implied parameter shift is $(round(ic.max_shift_se; digits = 2)) standard errors " *
+        "($(ic.max_shift_param))" : ""
+    head = "Warning ($m): The integration check reads $(ic.status): " * change * shift * "."
+    ic.status === :FAIL && return head * " The estimates, standard errors and efficiency indices of this fit may " *
+        "therefore not be accurate at $S draws. To address this, refit with more draws; where the model has a " *
+        "closed-form likelihood, compare with method = :MLE."
+    return head * " The estimates may be sensitive to the number of draws; refit with more draws and compare."
+end
+
+"""
+    sf_accuracy_messages(method, acc, ic, detectors) -> Vector
+
+The messages that a fit by `method` (`:MCI` or `:MSLE`) prints after its integration check, in order: one for
+each detector that fired (shape range, near-degeneracy, effective sample size), which states the verdict of the check and
+says what the user can try, or, when none fired and the check reads CAUTION or FAIL, a warning on the check alone.
+A detector's message is a warning; when the check reads OK it is a note that begins "Note (MCI):" (or MSLE),
+except that the effective sample size then has no message. `detectors` is `(shape, degenerate, ess)`. Each
+entry is `(text, note, silenceable)`: `note` for the note form, `silenceable` when `shape_warning = false` turns
+it off (every message but the effective-sample-size one).
+"""
+function sf_accuracy_messages(method, acc, ic, dets)
+    m = String(method)
+    out = NamedTuple{(:text, :note, :silenceable), Tuple{String, Bool, Bool}}[]
+    for (k, d) in enumerate(dets)
+        (d === nothing || !d.fires) && continue
+        note = acc.status === :ok
+        (note && k == 3) && continue      # the effective sample size (dets[3]): no message when the check reads OK
+        off = isempty(d.off) ? "" : " " * (note ? replace(d.off, "This warning" => "This note") : d.off)
+        push!(out, (text = (note ? "Note ($m): " : "Warning ($m): ") * d.text * " " *
+                           _sf_verdict_sentence(acc, ic, d.remedy) * off,
+                    note = note, silenceable = !isempty(d.off)))
+    end
+    if isempty(out) && ic !== nothing && (ic.status === :CAUTION || ic.status === :FAIL)
+        push!(out, (text = _sf_check_alone_message(m, ic), note = false, silenceable = true))
+    end
+    return out
+end
+
+"""
+    sf_print_accuracy(method, acc, ic, detectors; shape_warning::Bool)
+
+Print the messages of `sf_accuracy_messages`, warnings in yellow (`sf_print_warning`) and notes as plain text
+(`sf_print_note`), whatever `show_table` and `verbose` are; with `shape_warning = false` only the
+effective-sample-size message.
+"""
+function sf_print_accuracy(method, acc, ic, dets; shape_warning::Bool)
+    for msg in sf_accuracy_messages(method, acc, ic, dets)
+        (msg.silenceable && !shape_warning) && continue
+        msg.note ? sf_print_note(msg.text) : sf_print_warning(msg.text)
+    end
+    return nothing
+end
+
+"""
+    sf_accuracy_after_fit(setting, method, detectors; run_check, shape_warning::Bool) -> (ic, accuracy)
+
+The accuracy step of an MCI or MSLE fit by `method`, after its variance step and its detectors: the integration
+check runs when `sf_integration_runs(setting, flagged)` holds, `flagged` telling whether a detector fired
+(`run_check()` runs it and returns its result); then the verdict `sf_accuracy_verdict` is formed and the messages
+are printed (`sf_print_accuracy`). `setting` is the fit's `integration_check` option and `detectors` is
+`(shape, degenerate, ess)`, each a detector or `nothing`. Returns the result of the check (`nothing` when it did not
+run) and the verdict.
+"""
+function sf_accuracy_after_fit(setting, method::Symbol, dets; run_check, shape_warning::Bool)
+    flagged = any(d -> d !== nothing && d.fires, dets)
+    ic = sf_integration_runs(setting, flagged) ? run_check() : nothing
+    acc = sf_accuracy_verdict(setting, ic, dets)
+    sf_print_accuracy(method, acc, ic, dets; shape_warning = shape_warning)
+    return ic, acc
 end
 
 """
@@ -402,6 +774,33 @@ function sf_warn_lomax_mean(n_undefined::Int, n::Int; shape_warning::Bool = true
     sf_print_warning("Warning: The Lomax mean E(u) = λ/(α − 1) exists only for α > 1, so the marginal " *
                      "effects on E(u) are undefined where α ≤ 1 and are reported as NaN ($obs)." * off)
     return nothing
+end
+
+"""
+    sf_copula_boundary(family::Symbol) -> Union{Nothing, NamedTuple}
+
+For a copula whose independence lies on the boundary of its parameter space, `(name, boundary)`: the Clayton
+(`:Clayton`, independence as ρ → 0), the Clayton 90° (`:Clayton90`, ρ → 0) and the Gumbel (`:Gumbel`, ρ = 1).
+`nothing` for any other family, among them the Gaussian, whose independence (ρ = 0) is an interior point.
+"""
+sf_copula_boundary(family::Symbol) =
+    family === :Clayton   ? (name = "Clayton", boundary = "ρ → 0") :
+    family === :Clayton90 ? (name = "Clayton 90°", boundary = "ρ → 0") :
+    family === :Gumbel    ? (name = "Gumbel", boundary = "ρ = 1") : nothing
+
+"""
+    sf_copula_table_note(family::Symbol) -> String
+
+The note printed under the copula table of a fit whose copula has its independence on the boundary of the
+parameter space (`sf_copula_boundary`): the quantities by which the dependence is judged, their values under
+independence, and the test of independence. "" for any other family.
+"""
+function sf_copula_table_note(family::Symbol)
+    b = sf_copula_boundary(family)
+    b === nothing && return ""
+    return "Note: for the $(b.name) copula, the dependence is judged by ρ and Kendall's τ (independence: " *
+           "$(b.boundary), τ = 0). To test independence, use lrtest against the model without a copula; see the " *
+           "manual, Identification and testing."
 end
 
 end # module SFAccuracy

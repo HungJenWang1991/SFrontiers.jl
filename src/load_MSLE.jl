@@ -15,13 +15,14 @@ using ..SFRedflag: sf_classify_hessian, sf_scale_at_clamp, sf_final_fg, sf_conve
                    sf_start_check, sf_classify_opg
 # Shared numerical kernels (src/sf_numerics.jl).
 using ..SFNumerics: sf_tn_quantile_tail, sf_logaddexp, sf_log_neglogcdf_normal, sf_log_neglogcdf_laplace
-using ..SFNumerics: sf_tn_mean
+using ..SFNumerics: sf_tn_mean, sf_depvar_fingerprint
 # Shared Halton generator (src/sf_draws.jl).
 using ..SFDraws: sf_halton_draws, sf_halton_period, sf_draw_scheme, sf_recycling_request, sf_warn_repeated_rows,
                  sf_check_gpu_memory, SF_WORK_ARRAYS
-# The optional integration check after a fit (src/sf_accuracy.jl).
+# The integration check and the detectors after a fit (src/sf_accuracy.jl).
 using ..SFAccuracy: sf_integration_settings, sf_integration_unavailable, sf_run_integration_check,
-                    sf_integration_line, sf_shape_entry, sf_shape_check, sf_warn_lomax_mean, sf_print_warning
+                    sf_integration_line, sf_shape_entry, sf_warn_lomax_mean, sf_print_warning,
+                    sf_shape_detector, sf_ess_detector, sf_accuracy_after_fit, sf_copula_table_note
 
 # If CUDA was loaded in Main, bring it into this module so that
 # @isdefined(CuArray) inside the backend code returns true.

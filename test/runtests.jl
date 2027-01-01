@@ -419,14 +419,20 @@ include("test_default_draws.jl")
 # Memory of one Hessian evaluation and the warning a GPU fit prints when it exceeds the free GPU memory.
 include("test_gpu_memory_warning.jl")
 
-# The optional integration check of MCI and MSLE fits.
+# The integration check of MCI and MSLE fits (by default when a detector flags the fit).
 include("test_integration_check.jl")
 
 # The integration check flags a spurious maximum of the simulated MCI objective that shared draws create.
 include("test_integration_check_shared_draws.jl")
 
-# Warning and stored verdict when an estimated shape lies where the default MCI rule (or MSLE for the Lomax) is unreliable.
+# Message and stored verdict when an estimated shape lies where MCI (or MSLE, Weibull and Lomax) may be less accurate.
 include("test_shape_range_warning.jl")
+
+# The transformation rule an MCI result stores (never `nothing`), and how a result that holds none is read.
+include("test_stored_transformation_rule.jl")
+
+# The accuracy verdict of simulated fits: the settings of the check, the detectors (shape, corner, effective sample size) and their messages.
+include("test_accuracy_detectors.jl")
 
 # one-sided third-moment test of the OLS residuals
 include("test_sf_skewness_test.jl")
@@ -436,6 +442,12 @@ include("test_sf_vs_ols_reference.jl")
 
 # lrtest: draw settings of simulated fits
 include("test_lrtest_simulation_notes.jl")
+
+# lrtest: the two fits must come from the same sample
+include("test_lrtest_same_sample.jl")
+
+# lrtest and sf_vs_ols: the verdicts of the integration check, the printed p-value, the copula boundary
+include("test_lrtest_verdicts_and_copula.jl")
 
 # panel truncated-normal likelihoods against 512-bit references
 include("test_panel_tn_likelihoods.jl")

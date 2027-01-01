@@ -86,7 +86,9 @@ using SpecialFunctions           # for erfi used in sfmodel_MoMTest
 using ADTypes                    # for AutoForwardDiff() in TwiceDifferentiable
 using StatsFuns                  # for normlogpdf(), normlogcdf()
 # The stable truncated-normal kernels of the closed-form JLMS/BC (src/sf_numerics.jl).
-using ...SFNumerics: sf_tn_mean, sf_tn_logmgf
+using ...SFNumerics: sf_tn_mean, sf_tn_logmgf, sf_depvar_fingerprint
+# The field `accuracy` of a fit without simulation (src/sf_accuracy.jl).
+using ...SFAccuracy: sf_accuracy_exact
 using Statistics                 #
 
 #############################

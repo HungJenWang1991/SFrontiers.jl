@@ -285,4 +285,51 @@ The Gumbel copula's noise side under Laplace noise, at v/b.
 @inline sf_log_neglogcdf_laplace(x) =
     x < 0 ? log(log(oftype(x, 2)) - x) : _sf_log_neglog1m(-log(oftype(x, 2)) - x)
 
+# ---------------------------------------------------------------------------------------------------------
+# The fingerprint of a dependent variable (stored by every fit in `depvar_fingerprint`; read by `lrtest`)
+# ---------------------------------------------------------------------------------------------------------
+
+export sf_depvar_fingerprint
+
+# CRC-32C (Castagnoli): the table of the reflected polynomial 0x82F63B78, one entry per byte value.
+const _SF_CRC32C_TABLE = let t = Vector{UInt32}(undef, 256)
+    for i in 0:255
+        c = UInt32(i)
+        for _ in 1:8
+            c = isodd(c) ? (c >> 1) ⊻ 0x82f63b78 : c >> 1
+        end
+        t[i + 1] = c
+    end
+    t
+end
+
+@inline _sf_crc32c_byte(crc::UInt32, b::UInt8) = (crc >> 8) ⊻ @inbounds(_SF_CRC32C_TABLE[((crc ⊻ b) & 0xff) + 1])
+
+# CRC-32C of a sequence of bytes, as Julia's CRC32c standard library computes it.
+_sf_crc32c(bytes) = ~foldl(_sf_crc32c_byte, bytes; init = 0xffffffff)
+
+"""
+    sf_depvar_fingerprint(y) -> (nobs = length(y), crc32c)
+
+The fingerprint of a dependent variable: the number of values and the CRC-32C checksum (Castagnoli
+polynomial) of the values converted to Float64, in their order, each value's eight bytes least
+significant first, with -0.0 counted as 0.0. It holds no data. It depends only on the values and their
+order, so a dependent variable has the same fingerprint under every method, on the CPU and the GPU, and
+in every Julia session, version and machine. Every fit stores it in `depvar_fingerprint`, from the
+dependent variable as the user supplied it, before any reordering, demeaning or conversion; `lrtest`
+compares the fingerprints of its two fits.
+"""
+function sf_depvar_fingerprint(y::AbstractVector)
+    yh = y isa Vector ? y : Array(y)           # a GPU vector is read once on the host
+    crc = 0xffffffff
+    for v in yh
+        bits = reinterpret(UInt64, Float64(v) + 0.0)   # + 0.0 turns -0.0 into 0.0
+        for _ in 1:8
+            crc = _sf_crc32c_byte(crc, bits % UInt8)
+            bits >>= 8
+        end
+    end
+    return (nobs = length(yh), crc32c = ~crc)
+end
+
 end # module SFNumerics

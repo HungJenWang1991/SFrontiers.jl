@@ -331,7 +331,7 @@ end
         sst = sqrt(BigFloat(su2h) * BigFloat(sv2h) / (BigFloat(su2h) + BigFloat(sv2h)))
         rat1h = (-su2h .* (Rh .- sqrt(su2h) * sqrt(2 / pi)) ./ (su2h + sv2h)) ./ sqrt(su2h * sv2h / (su2h + sv2h))
         # Julia 1.10 reaches none of these observations with this construction: the guard applies from 1.11 on.
-        @test count(<(-40), rat1h) > 0 skip = VERSION < v"1.11"   # before (s25): JLMS 3.8e-4 off at those observations
+        @test count(<(-40), rat1h) > 0 skip = VERSION < v"1.11"   # before: JLMS 3.8e-4 off at those observations
         _b27_check(resH.jlms, resH.bc, [_b27_jlms(m, sst) for m in mst], [_b27_bc(m, sst, sst) for m in mst]; rtol = 1e-10)
     end
 

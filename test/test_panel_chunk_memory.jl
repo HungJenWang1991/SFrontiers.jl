@@ -28,7 +28,7 @@ isdefined(@__MODULE__, :_ref_panel_nll) || include(joinpath(@__DIR__, "draw_memo
         cases = vcat([(:MSLE, f, nothing) for f in families],
                      [(:MCI, f, nothing) for f in (families..., :Gamma)],
                      [(:MCI, :HalfNormal, :expo_rule), (:MCI, :Weibull, :logistic_1_rule),
-                      (:MCI, :Lomax, :logistic_2_rule)])
+                      (:MCI, :Lomax, :logistic_1_rule)])
         for (meth, f, rule) in cases, mr in (true, false)
             isp = _ref_panel_spec(d, f; method = meth, D = 128, multiRand = mr, transformation = rule)
             θ = _ref_theta(d, f)

@@ -214,8 +214,15 @@ Fields: `LR`, `dof`, `pvalue`, `mixed` (Bool), `critical_values` (NamedTuple
 with 10%, 5%, 2.5%, 1% levels), `ll_restricted`, `ll_unrestricted`, `simulated`
 (Symbol: `:none`, `:restricted`, `:unrestricted` or `:both`, which log-likelihoods
 are simulated), `simulation_note` (String: the line printed under "simulation",
-empty when nothing is printed). The seven-argument constructor of versions before
-2.0.0 still works and sets `simulated = :none` and `simulation_note = ""`.
+which ends with the verdict of the integration check of each simulated fit; empty
+when nothing is printed), `reference_note` (String: the line printed under
+"reference" when `mixed = true` refers a test against a Clayton, Clayton 90° or
+Gumbel copula, whose independence lies on the boundary of its parameter space;
+empty otherwise). The printed p-value has six decimals, or three significant digits
+when it is below 1e-4; the field keeps the full value. The seven-argument
+constructor of versions before 2.0.0 still works and sets `simulated = :none` and
+both notes to ""; the nine-argument constructor of versions 2.0.x still works and
+sets `reference_note = ""`.
 """
 struct LRTestResult
     LR::Float64
@@ -227,28 +234,41 @@ struct LRTestResult
     ll_unrestricted::Float64
     simulated::Symbol
     simulation_note::String
+    reference_note::String
 end
 
-# The seven-argument form of versions before 2.0.0: no simulated log-likelihood, no note.
+# The seven-argument form of versions before 2.0.0: no simulated log-likelihood, no notes.
 LRTestResult(LR, dof, pvalue, mixed, critical_values, ll_restricted, ll_unrestricted) =
-    LRTestResult(LR, dof, pvalue, mixed, critical_values, ll_restricted, ll_unrestricted, :none, "")
+    LRTestResult(LR, dof, pvalue, mixed, critical_values, ll_restricted, ll_unrestricted, :none, "", "")
+
+# The nine-argument form of versions 2.0.x: no reference note.
+LRTestResult(LR, dof, pvalue, mixed, critical_values, ll_restricted, ll_unrestricted, simulated, simulation_note) =
+    LRTestResult(LR, dof, pvalue, mixed, critical_values, ll_restricted, ll_unrestricted, simulated,
+                 simulation_note, "")
 
 function Base.show(io::IO, ::MIME"text/plain", r::LRTestResult)
     kind = r.mixed ? "mixed χ̄²" : "χ²"
     println(io, "Likelihood-ratio test ($kind reference distribution)")
     println(io, "  LR statistic   : ", round(r.LR; digits = 6))
     println(io, "  degrees of freedom: ", r.dof)
-    println(io, "  p-value        : ", round(r.pvalue; digits = 6))
+    println(io, "  p-value        : ", _lr_pvalue_text(r.pvalue))
     println(io, "  log-lik (R, U) : (",
             round(r.ll_restricted; digits = 4), ", ",
             round(r.ll_unrestricted; digits = 4), ")")
     isempty(r.simulation_note) || println(io, "  simulation     : ", r.simulation_note)
+    isempty(r.reference_note) || println(io, "  reference      : ", r.reference_note)
     println(io, "  critical values: ",
             "10% = ", round(r.critical_values.p10;  digits = 4),
             ", 5% = ",  round(r.critical_values.p05;  digits = 4),
             ", 2.5% = ", round(r.critical_values.p025; digits = 4),
             ", 1% = ",   round(r.critical_values.p01;  digits = 4))
 end
+
+# The printed p-value: below 1e-4 with three significant digits (7.27e-7), otherwise with six decimals. The
+# result keeps the full value. The digits are rounded in decimal ("%.2e"), so that the shortest form of the
+# rounded value has no binary remainder (5.26e-37, not 5.259999999999999e-37).
+_lr_pvalue_text(p::Real) = p < 1e-4 ? string(parse(Float64, Printf.@sprintf("%.2e", p))) :
+                           string(round(p; digits = 6))
 
 """
     lrtest(restricted::SFResult, unrestricted::SFResult;
@@ -267,36 +287,138 @@ Likelihood-ratio test comparing nested SF models.
 - `dof`: defaults to `dof(unrestricted) - dof(restricted)`; override when
   the boundary structure specifies a different value.
 
-Simulated log-likelihoods (MSLE and MCI fits) carry simulation error. `lrtest`
-compares the draw settings stored in the two results (method, `n_draws`,
-`multiRand`, `draw_scheme` and the length of the Halton sequence, the MCI
-transformation rule, user-supplied draws) and warns when they differ, or when one
-log-likelihood is simulated and the other is computed without simulation; the
-printed result then has a `simulation` line, and the fields `simulated` and
-`simulation_note` record it. Common draws reduce the simulation error of the
-difference but do not remove it. `lrtest` does not compare the inefficiency
-distributions of two MCI fits: under MCI different distributions transform the
-same draws differently (for example the Gamma and Erlang scales), so their
-simulation errors need not cancel. It cannot check user-supplied draws. To see how
-large the simulation error is, fit both models with
-`sfmodel_fit(..., integration_check = true)`. The usual χ² reference for a simulated
-LR statistic is justified asymptotically only when the number of draws grows faster
-than the square root of the sample size (Lee 1999), a result derived for random draws.
-Whatever the draws, also refit both models with more draws and check that the
-statistic has stopped moving, or compare with `method = :MLE` where the model has a
-closed form.
+`lrtest` requires both models to be estimated on the same observations. It raises
+an error when the two fits differ in the number of observations or in the dependent
+variable. It cannot check that the regressors of the two fits come from the same
+observations, that the models are nested, or that both fits reached their maxima;
+equal counts and equal dependent variables do not establish these. For two
+`panel_TFE` fits by MCI or MSLE it also compares the numbers of firms. It compares
+the dependent variables through the fingerprint each fit stores in
+`depvar_fingerprint` (the number of observations and a checksum of the values). The
+checksum follows the values in their row order and in the precision supplied, so the
+same observations in another row order are refused as well, and so is a Float32 copy of
+Float64 data, unless single precision holds every value exactly. When the LR statistic
+is negative by more than rounding, `lrtest` warns and returns it unchanged. A
+log-likelihood that is not finite is an error.
+
+Simulated log-likelihoods (MSLE and MCI fits) carry simulation error. Whenever a
+log-likelihood is simulated, the printed result has a `simulation` line, and the
+fields `simulated` and `simulation_note` record it. The line ends with the verdict
+of the integration check of each simulated fit (see the field `accuracy` of the
+results): OK, CAUTION or FAIL with the change of the log-likelihood from S to 4S
+draws, "not run", or "not available". By default the integration check of a fit runs
+only when that fit is flagged (see `integration_check` in `sfmodel_fit`). Before a
+likelihood-ratio test, fit both models with `integration_check = true`, so that both
+fits have an integration check; `lrtest` warns about a simulated fit that has none.
+`lrtest` compares the draw settings stored in the two results (method, `n_draws`, `multiRand`,
+`draw_scheme` and the length of the Halton sequence, the MCI transformation rule,
+user-supplied draws) and warns when they differ, or when one log-likelihood is
+simulated and the other is computed without simulation; these warnings end with the
+verdicts. It also warns when the check of a simulated fit reads CAUTION or FAIL, since
+a simulation error of that size can change the outcome of the test, and when the
+accuracy of a simulated fit has not been verified (its check was not run or is not
+available). When both fits are simulated with the same draw settings and both checks
+read OK, it does not warn. It warns at most once per call, with all that applies.
+Common draws reduce the simulation error of the difference but do not remove it.
+`lrtest` does not compare the inefficiency distributions of two MCI fits: under MCI
+different distributions transform the same draws differently (for example the Gamma
+and Erlang scales), so their simulation errors need not cancel. It cannot check
+user-supplied draws. The usual χ² reference for a simulated LR statistic is justified
+asymptotically only when the number of draws grows faster than the square root of the
+sample size (Lee 1999), a result derived for random draws. Whatever the draws, also
+refit both models with more draws and check that the statistic has stopped moving, or
+compare with `method = :MLE` where the model has a closed form.
+
+When the restricted fit has no copula and the unrestricted fit has a Clayton,
+Clayton 90° or Gumbel copula, independence lies on the boundary of the copula's
+parameter space (ρ → 0 for the two Clayton copulas, ρ = 1 for the Gumbel), so the
+χ² reference does not apply to the statistic (Self and Liang 1987). With
+`mixed = false` `lrtest` warns and recommends `mixed = true`, whose reference
+accounts for the boundary. The p-value is then approximate, because the other
+conditions behind the mixed reference have not been verified for these models; the
+printed result says so in its `reference` line (the field `reference_note`). For the
+Gaussian copula independence (ρ = 0) is an interior point, and nothing is added.
+
+The printed p-value has six decimals, or three significant digits when it is below
+1e-4; the field `pvalue` keeps the full value.
 """
 function lrtest(restricted::SFResult, unrestricted::SFResult;
                 mixed::Bool = false, dof::Union{Nothing, Integer} = nothing)
+    _lr_same_sample(restricted, unrestricted)
     ll_R = StatsAPI.loglikelihood(restricted)
     ll_U = StatsAPI.loglikelihood(unrestricted)
+    _lr_check_finite("lrtest", "the log-likelihood of the restricted fit", ll_R)
+    _lr_check_finite("lrtest", "the log-likelihood of the unrestricted fit", ll_U)
     LR   = -2 * (ll_R - ll_U)
     k    = dof === nothing ? (StatsAPI.dof(unrestricted) - StatsAPI.dof(restricted)) : Int(dof)
     k > 0 || error("lrtest: effective dof must be positive; got $k.")
     pval = mixed ? _mixed_chisq_pvalue(LR, k) : _chisq_pvalue(LR, k)
     cv   = mixed ? _mixed_crits(k) : _chisq_crits(k)
-    simulated, note = _simulation_check(restricted, unrestricted)
-    return LRTestResult(LR, k, pval, mixed, cv, ll_R, ll_U, simulated, note)
+    simulated, note, simwarn = _simulation_check(restricted, unrestricted, LR)
+    parts = isempty(simwarn) ? String[] : [simwarn]
+    neg = _lr_negative_message(LR, ll_R, ll_U, simulated !== :none)
+    isempty(neg) || push!(parts, neg)
+    # a copula added under the alternative whose independence lies on the boundary of its parameter space
+    ref = ""
+    b = _lr_copula_boundary(restricted, unrestricted)
+    if b !== nothing
+        if mixed
+            ref = "mixed, because independence is a boundary value of the $(b.name) copula's parameter; the " *
+                  "p-value is approximate"
+        else
+            push!(parts, _lr_boundary_message(b))
+        end
+    end
+    isempty(parts) || @warn join(parts, "\n")      # one warning per call
+    return LRTestResult(LR, k, pval, mixed, cv, ll_R, ll_U, simulated, note, ref)
+end
+
+# The checks that the two fits of an LR test were estimated on the same sample: the numbers of
+# observations, the numbers of firms where both results have one (panel fits by MCI and MSLE), and the
+# fingerprints of the dependent variables where both results have one. Each failure is an ArgumentError.
+function _lr_same_sample(R::SFResult, U::SFResult)
+    tail = " A likelihood-ratio test requires both models to be estimated on the same observations."
+    nR, nU = StatsAPI.nobs(R), StatsAPI.nobs(U)
+    nR == nU || throw(ArgumentError("lrtest: the two fits were estimated on different samples: the " *
+                                    "restricted fit has $nR observations and the unrestricted fit has $nU." * tail))
+    fR, fU = _getor(R, :n_firms), _getor(U, :n_firms)
+    (ismissing(fR) || ismissing(fU) || fR == fU) ||
+        throw(ArgumentError("lrtest: the two fits were estimated on different samples: the restricted fit " *
+                            "has $fR firms and the unrestricted fit has $fU." * tail))
+    pR, pU = _getor(R, :depvar_fingerprint), _getor(U, :depvar_fingerprint)
+    (ismissing(pR) || ismissing(pU) || isequal(pR, pU)) ||
+        throw(ArgumentError("lrtest: the two fits have the same number of observations ($nR) but their " *
+                            "dependent variables are not identical, so they do not count as the same sample. " *
+                            "The dependent variables are compared value by value, in row order and in the " *
+                            "precision supplied: the same observations in another row order, or a Float32 copy " *
+                            "of Float64 data, are refused as well." * tail))
+    return nothing
+end
+
+# The error when a log-likelihood of the test, named by `what`, is not finite. `fn` names the function called.
+_lr_check_finite(fn::AbstractString, what::AbstractString, ll::Real) = isfinite(ll) ||
+    throw(ArgumentError("$fn: $what is not finite ($ll), so the test cannot be computed."))
+
+# Whether an LR statistic counts as negative: it is below zero by more than rounding, that is, by more than
+# √eps·max(1, |ℓ_R|, |ℓ_U|), about 1.5e-8 of the larger log-likelihood.
+_lr_is_negative(LR, ll_R, ll_U) = LR < -sqrt(eps(Float64)) * max(1.0, abs(ll_R), abs(ll_U))
+
+# The warning of `lrtest` for a negative LR statistic (`_lr_is_negative`), "" when there is none. The last clause
+# only when a log-likelihood is simulated.
+function _lr_negative_message(LR, ll_R, ll_U, simulated::Bool)
+    _lr_is_negative(LR, ll_R, ll_U) || return ""
+    return "lrtest: the LR statistic is negative ($(round(LR; sigdigits = 6))): the restricted fit has the " *
+           "higher log-likelihood. Either the models are not nested, or the unrestricted fit did not reach " *
+           "its maximum" * (simulated ? ", or, for simulated fits, the difference is simulation error." : ".")
+end
+
+# The same warning of `sf_vs_ols`, whose restricted model, OLS, is the limit of the frontier model as σᵤ → 0. The
+# last clause only for a simulated fit.
+function _sf_vs_ols_negative_message(LR, ll_OLS, ll_SF, simulated::Bool)
+    _lr_is_negative(LR, ll_OLS, ll_SF) || return ""
+    return "sf_vs_ols: the LR statistic is negative ($(round(LR; sigdigits = 6))): the frontier fit has a lower " *
+           "log-likelihood than OLS, which is its limit as σᵤ → 0. The fit did not reach its maximum" *
+           (simulated ? ", or, for a simulated fit, the difference is simulation error." : ".")
 end
 
 # Draw settings of simulated fits ---------------------------------------
@@ -304,12 +426,22 @@ end
 _is_simulated(r::SFResult) = getfield(r, :backend) in (:MCI, :MSLE, :Panel)
 _getor(r::SFResult, k::Symbol) = hasproperty(r, k) ? getproperty(r, k) : missing
 
-# The MCI transformation rule a fit used; `nothing` for MSLE fits and fits without simulation.
+# "<method>, <S> draws" for a simulated fit; for a result without these fields (one made by hand), the
+# backend's name and no draw count.
+function _sim_desc(r::SFResult)
+    m, S = _getor(r, :estimation_method), _getor(r, :n_draws)
+    ismissing(m) && (m = getfield(r, :backend))
+    return ismissing(S) ? "$m" : "$m, $S draws"
+end
+
+# The MCI transformation rule a fit used; `nothing` for MSLE fits and fits without simulation. An MCI result holds
+# the rule of its fit as a Symbol; a `panel_TFE` result that holds `nothing` was made by a version before 2.1.0,
+# and it is read with the default rule of those versions.
 function _mci_rule(r::SFResult)
     (hasproperty(r, :estimation_method) && r.estimation_method === :MCI) || return nothing
     if getfield(r, :backend) === :Panel
         return r.transformation === nothing ?
-               Panel_Backend.default_panel_transformation(r.model.model.ineff) : r.transformation
+               MCI_Backend._default_rule_before_v2_1(r.model.ineff) : r.transformation
     end
     return r.model.transformation
 end
@@ -338,46 +470,145 @@ function _draw_differences(R::SFResult, U::SFResult)
     return d
 end
 
-# Which log-likelihoods of the test are simulated, and the line `show` prints for it. Warns, once at
-# most, when the simulation error of a fit does not cancel in the LR statistic, or may not.
-function _simulation_check(R::SFResult, U::SFResult)
+# The verdict of the integration check of a simulated fit, from its fields `accuracy` and `integration_check`:
+# `word` is "OK", "CAUTION", "FAIL", "not run" or "not available"; `text` is what the `simulation` line prints
+# ("OK (Δ)", "CAUTION (Δ)", "FAIL (Δ)", "not run", "not available"), with Δ (`delta`) the change of the
+# log-likelihood from `S` to `S4` draws as the results table prints it (SFAccuracy.sf_loglik_change_text); `why`
+# says why the accuracy is not verified, and `user` whether the fit used user-supplied draws. A result of version
+# 2.0.x has no `accuracy`; when it holds an integration check, the verdict is formed from that check.
+function _lr_check_verdict(r::SFResult)
+    acc = _getor(r, :accuracy)
+    ic = _getor(r, :integration_check)
+    if ismissing(acc) && ic isa NamedTuple
+        acc = SFAccuracy.sf_accuracy_verdict(true, ic, (nothing, nothing, nothing))
+    end
+    user = _getor(r, :user_draws_supplied) === true
+    st = (ismissing(acc) || acc === nothing) ? :unverified : acc.status
+    if st in (:ok, :caution, :fail) && !ismissing(ic) && ic !== nothing
+        word = st === :ok ? "OK" : st === :caution ? "CAUTION" : "FAIL"
+        Δ = SFAccuracy.sf_loglik_change_text(ic.delta_loglik)
+        return (word = word, text = "$word ($Δ)", delta = Δ, S = ic.n_draws, S4 = ic.n_draws_check, why = "",
+                user = user)
+    end
+    reason = (ismissing(acc) || acc === nothing) ? "" : String(acc.reason)
+    word, why = if startswith(reason, "not available: ")
+        ("not available", "its integration check is not available: " * chopprefix(reason, "not available: "))
+    elseif startswith(reason, "error: ")
+        ("not available", "its integration check ended in an error: " * chopprefix(reason, "error: "))
+    else
+        ("not run", "its integration check was not run")
+    end
+    return (word = word, text = word, delta = "", S = 0, S4 = 0, why = why, user = user)
+end
+
+# The verdict clause that ends the `simulation` line, for the simulated fits `vs`, pairs (who, verdict) with the
+# restricted fit first: "integration check OK for both fits (log-likelihood change from S to 4S draws:
+# restricted Δ_R, unrestricted Δ_U)" when both fits are simulated and both checks read OK, otherwise fit by fit,
+# "integration check: restricted OK (Δ_R), unrestricted not run".
+function _lr_verdict_clause(vs)
+    if length(vs) == 2 && all(x -> x[2].word == "OK", vs)
+        a, b = vs[1][2], vs[2][2]
+        tail = a.S == b.S ?
+            "from $(a.S) to $(a.S4) draws: restricted $(a.delta), unrestricted $(b.delta)" :
+            "from $(a.S) to $(a.S4) draws: restricted $(a.delta); from $(b.S) to $(b.S4) draws: " *
+            "unrestricted $(b.delta)"
+        return "integration check OK for both fits (log-likelihood change $tail)"
+    end
+    return "integration check: " * join(["$who $(v.text)" for (who, v) in vs], ", ")
+end
+
+# The verdict clause as the last sentence of a warning.
+_lr_sentence(clause::AbstractString) = uppercasefirst(clause) * "."
+
+# The warning on the integration check of one simulated fit of the test, "" when the check reads OK: the check
+# reads CAUTION or FAIL, or the accuracy of the fit has not been verified. `fn` names the function that warns.
+function _lr_verdict_warning(fn::AbstractString, who::AbstractString, v, LR::Real)
+    v.word == "OK" && return ""
+    if v.word in ("CAUTION", "FAIL")
+        return "$fn: the integration check of the $who fit reads $(v.word) (log-likelihood change from $(v.S) " *
+               "to $(v.S4) draws: $(v.delta)). The LR statistic is $(round(LR; sigdigits = 6)), and a simulation " *
+               "error of this size can change the outcome of the test. Do not rely on this test until the fit " *
+               "passes the check: refit with more draws, or with method = :MLE where the model has a " *
+               "closed-form likelihood."
+    end
+    last = v.user ? "The check is not available for user-supplied draws; compare with a fit that uses more draws." :
+           startswith(v.why, "its integration check is not available") ?
+               "To verify it, refit with settings under which the check can run." :
+           startswith(v.why, "its integration check ended in an error") ?
+               "The check could not be completed; compare with a fit that uses more draws." :
+               "To verify it, refit with integration_check = true."
+    return "$fn: the accuracy of the simulated log-likelihood of the $who fit has not been verified ($(v.why)). " *
+           "The LR statistic includes the simulation error of that fit, whose size is unknown. " * last
+end
+
+# Which log-likelihoods of the test are simulated, the line `show` prints for them and the warning ("" for none):
+# the simulation error of a fit does not cancel in the LR statistic, or may not; the integration check of a
+# simulated fit reads CAUTION or FAIL; or the accuracy of a simulated fit has not been verified. The line, and
+# each warning about the draws, ends with the verdict of the check of each simulated fit. `lrtest` emits the
+# warning, joined with its other warnings.
+function _simulation_check(R::SFResult, U::SFResult, LR::Real)
     simR, simU = _is_simulated(R), _is_simulated(U)
-    (simR || simU) || return (:none, "")
+    (simR || simU) || return (:none, "", "")
+    vs = Tuple{String, Any}[]
+    simR && push!(vs, ("restricted", _lr_check_verdict(R)))
+    simU && push!(vs, ("unrestricted", _lr_check_verdict(U)))
+    clause = _lr_verdict_clause(vs)
+    parts = String[]
     if simR != simU
         r, who, other = simU ? (U, "unrestricted", "restricted") : (R, "restricted", "unrestricted")
-        desc = "$(r.estimation_method), $(r.n_draws) draws"
-        msg = "lrtest: the $who log-likelihood is simulated ($desc) and the $other one is computed " *
-              "without simulation, so the simulation error of the $who fit enters the LR statistic in full."
-        # the integration check is not available for user-supplied draws
-        _getor(r, :user_draws_supplied) === true || (msg *= " To see how large it is, refit that model " *
-                                                     "with sfmodel_fit(..., integration_check = true).")
-        @warn msg
-        return (Symbol(who),
-                "the $who log-likelihood is simulated ($desc); the $other one is computed without simulation")
+        desc = _sim_desc(r)
+        push!(parts, "lrtest: the $who log-likelihood is simulated ($desc) and the $other one is computed " *
+                     "without simulation, so the simulation error of the $who fit enters the LR statistic in " *
+                     "full. " * _lr_sentence(clause))
+        simulated = Symbol(who)
+        note = "the $who log-likelihood is simulated ($desc); the $other one is computed without simulation; " *
+               clause
+    else
+        simulated = :both
+        d = _draw_differences(R, U)
+        if !isempty(d)
+            dd = join(d, "; ")
+            push!(parts, "lrtest: the two simulated log-likelihoods were not computed with the same draws " *
+                         "($dd). Their simulation errors do not cancel in the LR statistic. " * _lr_sentence(clause))
+            note = "both log-likelihoods are simulated, with different draw settings ($dd); " * clause
+        elseif _getor(R, :user_draws_supplied) === true && _getor(U, :user_draws_supplied) === true
+            push!(parts, "lrtest: both log-likelihoods are simulated with user-supplied draws. lrtest cannot " *
+                         "check that the two fits used the same draws; their simulation errors partly cancel in " *
+                         "the LR statistic only if they did. " * _lr_sentence(clause))
+            note = "both log-likelihoods are simulated with user-supplied draws (not checked); " * clause
+        else
+            note = "both log-likelihoods are simulated ($(_sim_desc(U)), same draw settings); " * clause
+        end
     end
-    d = _draw_differences(R, U)
-    userR = _getor(R, :user_draws_supplied) === true
-    userU = _getor(U, :user_draws_supplied) === true
-    if !isempty(d)
-        dd = join(d, "; ")
-        msg = "lrtest: the two simulated log-likelihoods were not computed with the same draws ($dd). " *
-              "Their simulation errors do not cancel in the LR statistic."
-        (userR || userU) || (msg *= " To see how large they are, refit both models with " *
-                                    "sfmodel_fit(..., integration_check = true).")
-        @warn msg
-        return (:both, "both log-likelihoods are simulated, with different draw settings ($dd)")
+    for (who, v) in vs
+        m = _lr_verdict_warning("lrtest", who, v, LR)
+        isempty(m) || push!(parts, m)
     end
-    if userR && userU
-        msg = "lrtest: both log-likelihoods are simulated with user-supplied draws. lrtest cannot check " *
-              "that the two fits used the same draws; their simulation errors partly cancel in the LR statistic " *
-              "only if they did."
-        @warn msg
-        return (:both, "both log-likelihoods are simulated with user-supplied draws (not checked)")
-    end
-    return (:both, "both log-likelihoods are simulated ($(U.estimation_method), $(U.n_draws) draws, " *
-                   "same draw settings); sfmodel_fit(..., integration_check = true) on both fits shows " *
-                   "their accuracy")
+    return (simulated, note, join(parts, "\n"))
 end
+
+# The copula that the unrestricted fit adds when the restricted fit has none, if independence lies on the
+# boundary of its parameter space: `(name, boundary)` (SFAccuracy.sf_copula_boundary) for the Clayton,
+# Clayton 90° and Gumbel copulas; `nothing` otherwise (no copula added, or the Gaussian copula, whose
+# independence ρ = 0 is an interior point).
+function _lr_copula_boundary(R::SFResult, U::SFResult)
+    _fit_copula(R) === :None || return nothing
+    return SFAccuracy.sf_copula_boundary(_fit_copula(U))
+end
+
+# The copula of a fit as its specification names it; :None for a fit without one and for a result that does
+# not carry the unified specification.
+function _fit_copula(r::SFResult)
+    spec = getfield(r, :spec)
+    return spec isa UnifiedSpec ? spec.copula : :None
+end
+
+# The warning of `lrtest` with `mixed = false` when the unrestricted model adds a copula whose independence lies
+# on the boundary of its parameter space.
+_lr_boundary_message(b) =
+    "lrtest: the unrestricted model adds a $(b.name) copula. Independence is a boundary value of the copula " *
+    "parameter ($(b.boundary)), so the usual χ² reference does not apply (Self and Liang 1987). Use " *
+    "mixed = true, which accounts for the boundary; the p-value is then approximate."
 
 """
     sf_vs_ols(r::SFResult) -> LRTestResult
@@ -401,8 +632,18 @@ not supported.
 
 The `dof` keyword of versions before 2.0.0 was removed.
 
-For an MSLE or MCI fit the unrestricted log-likelihood is simulated; the result's
-`simulated` field is then `:unrestricted`, and nothing is printed.
+For an MSLE or MCI fit the unrestricted log-likelihood is simulated: the result's
+`simulated` field is then `:unrestricted`, and the printed result has a `simulation`
+line, recorded in `simulation_note`, that ends with the verdict of the fit's
+integration check (OK, CAUTION or FAIL with the change of the log-likelihood from S
+to 4S draws, "not run" or "not available"). `sf_vs_ols` then warns as
+[`lrtest`](@ref) does when one log-likelihood is simulated, and also when the check
+reads CAUTION or FAIL or the accuracy of the fit has not been verified. Simulated fits
+are accepted: their LR statistics carry simulation error, and the output says how
+well that error was checked.
+
+When the LR statistic is negative by more than rounding, `sf_vs_ols` warns and returns
+it unchanged. A log-likelihood that is not finite is an error.
 """
 function sf_vs_ols(r::SFResult; dof = nothing)
     dof === nothing || error(
@@ -417,9 +658,28 @@ function sf_vs_ols(r::SFResult; dof = nothing)
         error("sf_vs_ols: `OLS_loglikelihood` not available on this result.")
     ll_U = StatsAPI.loglikelihood(r)
     ll_R = r.OLS_loglikelihood
+    _lr_check_finite("sf_vs_ols", "the log-likelihood of the fit", ll_U)
+    _lr_check_finite("sf_vs_ols", "the OLS log-likelihood stored in the result", ll_R)
     LR   = -2 * (ll_R - ll_U)
-    return LRTestResult(LR, 1, _mixed_chisq_pvalue(LR, 1), true, _mixed_crits(1), ll_R, ll_U,
-                        getfield(r, :backend) in (:MCI, :MSLE) ? :unrestricted : :none, "")
+    simulated, note = :none, ""
+    parts = String[]
+    if getfield(r, :backend) in (:MCI, :MSLE)
+        # the line and the warnings of lrtest for a pair whose restricted log-likelihood (OLS) is not simulated
+        v = _lr_check_verdict(r)
+        desc = _sim_desc(r)
+        simulated = :unrestricted
+        note = "the unrestricted log-likelihood is simulated ($desc); the restricted one (OLS) is computed " *
+               "without simulation; integration check $(v.text)"
+        push!(parts, "sf_vs_ols: the unrestricted log-likelihood is simulated ($desc) and the restricted one is " *
+                     "computed without simulation, so the simulation error of the unrestricted fit enters the LR " *
+                     "statistic in full. " * _lr_sentence(_lr_verdict_clause([("unrestricted", v)])))
+        m = _lr_verdict_warning("sf_vs_ols", "unrestricted", v, LR)
+        isempty(m) || push!(parts, m)
+    end
+    neg = _sf_vs_ols_negative_message(LR, ll_R, ll_U, simulated !== :none)
+    isempty(neg) || push!(parts, neg)
+    isempty(parts) || @warn join(parts, "\n")      # one warning per call
+    return LRTestResult(LR, 1, _mixed_chisq_pvalue(LR, 1), true, _mixed_crits(1), ll_R, ll_U, simulated, note)
 end
 
 # Whether sf_vs_ols accepts a result: (:ok, []) for the cross-sectional model with normal noise,
@@ -500,9 +760,11 @@ _mixed_crits(k::Integer) = (
     p025 = _mixed_quantile(k, 0.975),
     p01  = _mixed_quantile(k, 0.99))
 
-# Bisection quantiles (avoid a Distributions dep).
+# Bisection quantiles (avoid a Distributions dep). The bracket starts at (0, 200); its upper end doubles until the
+# distribution function there reaches p, so that a quantile above 200 lies inside it.
 function _chisq_quantile(k::Integer, p::Real)
     lo, hi = 0.0, 200.0
+    while (1 - chisqccdf(k, hi)) < p; hi *= 2; end
     for _ in 1:80
         mid = 0.5 * (lo + hi)
         if (1 - chisqccdf(k, mid)) < p; lo = mid; else; hi = mid; end
@@ -512,6 +774,7 @@ end
 
 function _mixed_quantile(k::Integer, p::Real)
     lo, hi = 0.0, 200.0
+    while (1 - _mixed_chisq_pvalue(hi, k)) < p; hi *= 2; end
     for _ in 1:80
         mid = 0.5 * (lo + hi)
         cdf = 1 - _mixed_chisq_pvalue(mid, k)

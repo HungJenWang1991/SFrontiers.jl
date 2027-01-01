@@ -388,6 +388,21 @@ end
 end
 
 # ---------------------------------------------------------------------
+# `level` of confint and coeftable is the confidence level, between 0 and 1.
+# ---------------------------------------------------------------------
+@testset "confint and coeftable refuse a level outside (0, 1)" begin
+    r = SFrontiers.SFResult((coeff = [1.0, -0.5], std_err = [0.2, 0.1], varnames = ["a", "b"]), :MLE)
+    for (v, txt) in ((95, "95"), (1, "1"), (0, "0"), (1.0, "1.0"), (-0.05, "-0.05"), (NaN, "NaN"))
+        e = ArgumentError("confint: `level` is the confidence level and must lie between 0 and 1 (for example 0.95); " *
+                          "got $txt.")
+        @test_throws e confint(r; level = v)
+        @test_throws e coeftable(r; level = v)
+    end
+    @test confint(r) == confint(r; level = 0.95) == [1.0 -0.5]' .+ 1.9599639845400545 .* [0.2, 0.1] .* [-1 1]
+    @test coeftable(r; level = 0.9).colnms[5:6] == ["Lower 90%", "Upper 90%"]
+end
+
+# ---------------------------------------------------------------------
 # Gamma + copula (MCI) passes the true F_Gamma(u) to the copula.
 #
 # The copula contract (manual §8) is f = f_v·f_u·c(F_v(v), F_u(u)); Gamma was the

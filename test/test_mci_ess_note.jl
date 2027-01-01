@@ -88,10 +88,17 @@
     @test out4 == ""
 
     # Helper unit check: counts the observations below 10 and returns the
-    # count; nothing is printed when none is below 10.
-    n_low, outh = captured_stdout(() -> B._warn_low_ess([1.0, 5.0, 50.0], 512))
+    # count; nothing is printed when none is below 10. The remedy names
+    # :logistic_2_rule under another rule (here the truncated normal's
+    # default), and not under :logistic_2_rule or when no rule is given.
+    n_low, outh = captured_stdout(() -> B._warn_low_ess([1.0, 5.0, 50.0], 512; rule = :logistic_1_rule))
     @test n_low == 2 && occursin("For 2 of the 3 observations", outh)
     @test outh == _ess_text(2, 3, 512, "1.0")
+    for kw in ((rule = :logistic_2_rule,), NamedTuple())
+        _, outr = captured_stdout(() -> B._warn_low_ess([1.0, 5.0, 50.0], 512; kw...))
+        @test outr == replace(_ess_text(2, 3, 512, "1.0"), "increase n_draws, try transformation = " *
+                              ":logistic_2_rule, or refit" => "increase n_draws, or refit")
+    end
     n_ok, outq = captured_stdout(() -> B._warn_low_ess([50.0, 400.0], 512))
     @test n_ok == 0 && outq == ""
 end

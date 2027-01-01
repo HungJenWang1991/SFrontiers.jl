@@ -17,7 +17,7 @@ include(joinpath(@__DIR__, "sf_numerics.jl"))
 # The Halton generator of the simulation backends and the row source through which predict reads a fit's
 # stored draw block.
 include(joinpath(@__DIR__, "sf_draws.jl"))
-# Accuracy diagnostics of simulated likelihoods: the optional integration check of MCI and MSLE fits.
+# Accuracy diagnostics of simulated likelihoods: the integration check and the detectors of MCI and MSLE fits.
 include(joinpath(@__DIR__, "sf_accuracy.jl"))
 
 include(joinpath(@__DIR__, "load_MCI.jl"))
@@ -782,10 +782,10 @@ Specify the estimation method.
 # Arguments
 - `method::Symbol`: `:MCI` for Monte Carlo Integration, `:MSLE` for Maximum Simulated
   Likelihood, or `:MLE` for analytic Maximum Likelihood Estimation.
-- `transformation=nothing`: Transformation rule (MCI only). Under the default rule, MCI fits whose
-  estimated shape lies in a range where that rule is unreliable (Gamma k, Weibull k, Lomax α below a
-  threshold) print a warning (unless the fit passes `shape_warning = false`) and store the verdict in
-  `result.shape_check`.
+- `transformation=nothing`: Transformation rule (MCI only). Under every rule, an MCI fit whose estimated
+  shape (Gamma k, Weibull k or Lomax α) lies below a threshold, where the fit may be less accurate, prints
+  a message that says what the user can try (unless the fit passes `shape_warning = false`), and MCI fits
+  of these families store the verdict in `result.shape_check`.
 - `draws=nothing`: User-supplied draws in [0, 1); auto-generated Halton if `nothing`. The element
   type must be an `AbstractFloat` (`Float32`, `Float64`, ...); an integer, rational or `Real`
   array is refused by the keyword's own type, and `predict(draws=)` enforces the same rule, so a
@@ -1419,7 +1419,7 @@ end
 """
     sfmodel_fit(; spec::UnifiedSpec, method::UnifiedMethod, init=nothing,
                 optim_options=nothing, jlms_bc_index=true, marginal=true,
-                integration_check=false, show_table=true, shape_warning=true, verbose=true)
+                integration_check=:when_flagged, show_table=true, shape_warning=true, verbose=true)
 
 Estimate the stochastic frontier model using the specified method.
 
@@ -1452,36 +1452,49 @@ configuration, listing the supported alternatives.
   `shape_warning = false`). `:panel_TFE_CSW` and
   `:panel_TRE` have no inefficiency determinants; their `marginal` and `marginal_mean` are empty
   tuples.
-- `integration_check=false`: Run the integration check after an MCI or MSLE fit: at the
+- `integration_check=:when_flagged`: The integration check after an MCI or MSLE fit: at the
   estimate, the simulated log-likelihood is evaluated again with four times the draws, and the
-  one-step shift −V·(g_4S − g_S) is reported in standard errors; each part reads OK, CAUTION or
-  FAIL and the result is stored in `result.integration_check`, separately from `converged` and
-  `redflag`. `true` uses the default thresholds (0.1 and 1 for the change in the
-  log-likelihood, 0.1 and 0.5 standard errors for the shift); a NamedTuple with any of
-  `ll_caution`, `ll_fail`, `shift_caution`, `shift_fail` changes them. The thresholds are
+  one-step shift −V·(g_4S − g_S) is reported in standard errors; each part reads OK, CAUTION or FAIL
+  and the result is stored in `result.integration_check`, separately from `converged` and `redflag`.
+  `:when_flagged`, the default, runs it only when the fit is flagged, that is, when the estimate
+  shows one of the warning signs recorded in `accuracy` (a shape parameter in a range where the
+  simulation may be less accurate, a nearly degenerate truncated normal or lognormal, or, for
+  cross-sectional fits, a low effective sample size); `true` runs it after every fit; `false` does not run
+  it. `true` and `:when_flagged` use the default thresholds (0.1 and 1 for the change in the
+  log-likelihood, 0.1 and 0.5 standard errors for the shift); a NamedTuple with any of `ll_caution`, `ll_fail`,
+  `shift_caution`, `shift_fail` runs it after every fit with those thresholds. The thresholds are
   heuristics. Cross-sectional and `panel_TFE` fits; ignored by `method = :MLE`. See Convergence
   Warnings in the manual.
 - `show_table::Bool=true`: Display estimation results table.
-- `shape_warning::Bool=true`: Print the warning of the shape-range check (an MCI Gamma, Weibull or
-  Lomax fit under the default transformation rule, or an MSLE Lomax fit, whose estimated shape lies
-  below its threshold) and the warning that a Lomax fit's marginal effects are undefined where
-  α ≤ 1. `false` prints neither; `result.shape_check` is stored either way. Ignored by `method = :MLE`.
+- `shape_warning::Bool=true`: Print the messages of the shape-range check (an MCI Gamma, Weibull or Lomax
+  fit, under any transformation rule, or an MSLE Weibull or Lomax fit, whose estimated shape lies below its
+  threshold) and of the near-degeneracy check (an MCI truncated-normal or lognormal fit, under any
+  transformation rule, whose ratio μ/σᵤ or exp(μ/2)/σ exceeds 0.8·√S), the
+  warning of an integration check that reads CAUTION or FAIL when no detector flagged the fit, and the
+  warning that a Lomax fit's marginal effects are undefined where α ≤ 1. `false` prints none of them;
+  `result.shape_check` and `result.accuracy` are stored either way. The warning about a
+  low effective sample size cannot be turned off. Ignored by `method = :MLE`.
 - `verbose::Bool=true`: Verbose output during estimation.
 
 # Returns
-Backend-specific result (NamedTuple with fields including `converged`, `loglikelihood`,
+A backend-specific result, an `SFResult` whose fields include `converged`, `loglikelihood`,
 `coeff` (under `:MCI` and `:MSLE`, and under `:MLE` for `panel_TFE_CSW` and `panel_TRE`, a homoscedastic
 coefficient that ended beyond its numerical bound is reported at the bound; see `bound_check`), `std_err`,
 `jlms`, `bc`, `redflag` (0, 1 or 2; 1 also for a boundary solution),
 `hessian_flag` (the Hessian part of `redflag`), `bound_check` (each parameter at or beyond its
-numerical bound; see Parameter Bounds in the manual), etc.). MCI and MSLE results, cross-sectional
+numerical bound; see Parameter Bounds in the manual), etc. MCI and MSLE results, cross-sectional
 and `panel_TFE`,
-also carry `integration_check`: the result of the integration check
-(`sfmodel_fit(..., integration_check = true)`), or `nothing` when it is off. They also carry
-`shape_check`: the verdict of the shape-range check (MCI Gamma, Weibull and Lomax fits under the
-default transformation rule, and MSLE Lomax fits, print a warning when the estimated shape lies where
-the simulated likelihood is unreliable, unless `shape_warning = false`), or `nothing` for the models that
-it does not cover.
+also carry `integration_check`: the result of the integration check, or `nothing` when it did not
+run. They also carry `shape_check`: the verdict of the shape-range check, which flags MCI Gamma, Weibull and
+Lomax fits, under any transformation rule, and MSLE Weibull and Lomax fits, whose estimated shape lies where the simulated
+likelihood may be less accurate; `nothing` for the models that it does not cover. Every result
+carries `accuracy`, the verdict on the accuracy of the likelihood, a NamedTuple `(status, flagged,
+detectors, reason)`: for MCI and MSLE fits `status` is the verdict of the integration check (`:ok`,
+`:caution` or `:fail`), or `:unverified` when the check did not run, is not available or ended in an
+error (`reason` says why); `detectors` holds the verdicts of the shape-range check, the near-degeneracy check (MCI
+truncated-normal and lognormal fits, under any transformation rule) and the effective sample size of the
+JLMS/BC weights (cross-sectional fits), and `flagged` tells whether a detector flagged the fit. For
+`method = :MLE` the `status` is `:exact`.
 """
 function sfmodel_fit(;
     spec::UnifiedSpec,
@@ -1490,7 +1503,7 @@ function sfmodel_fit(;
     optim_options = nothing,
     jlms_bc_index::Bool = true,
     marginal::Bool = true,
-    integration_check = false,
+    integration_check = :when_flagged,
     show_table::Bool = true,
     shape_warning::Bool = true,
     verbose::Bool = true)
@@ -1666,19 +1679,20 @@ function sfmodel_panel_spec(; kwargs...)
 end
 
 """
-    sfmodel_panel_method(; method, n_draws=4096, transformation=nothing,
+    sfmodel_panel_method(; method=:MSLE, n_draws=4096, transformation=nothing, draws=nothing,
                            multiRand=true, GPU=false, chunks=10, recycling=false,
                            distinct_Halton_length=nothing)
 
 Specify the estimation method for the panel model.
 
 # Arguments
-- `method::Symbol`: `:MSLE` or `:MCI`.
+- `method::Symbol=:MSLE`: `:MSLE` or `:MCI`.
 - `n_draws::Int=4096`: Number of Halton draws per firm (2^12). Use powers of two.
 - `transformation=nothing`: MCI transformation (`:expo_rule`, `:logistic_1_rule`, `:logistic_2_rule`).
-  MCI only; `method = :MSLE` refuses it. Under the default rule, MCI fits whose estimated shape lies
-  in a range where that rule is unreliable (Gamma k, Weibull k, Lomax α below a threshold) print a
-  warning (unless the fit passes `shape_warning = false`) and store the verdict in `result.shape_check`.
+  MCI only; `method = :MSLE` refuses it. Under every rule, an MCI fit whose estimated shape (Gamma k,
+  Weibull k or Lomax α) lies below a threshold, where the fit may be less accurate, prints a message that
+  says what the user can try (unless the fit passes `shape_warning = false`), and MCI fits of these
+  families store the verdict in `result.shape_check`.
 - `draws=nothing`: User-supplied uniform draws in `[0, 1)`. A length-D vector, a 1×D row or a
   D×1 column is one sequence shared by every firm; an N×D matrix is one row of draws per FIRM
   (N = number of firms, not NT). Any other row count is an error. Supplying `draws` forces
@@ -1756,9 +1770,9 @@ function sfmodel_panel_opt(; kwargs...)
 end
 
 """
-    sfmodel_panel_fit(; spec, method, init=nothing, optim_options=nothing, jlms_bc_index=true,
-                        marginal=true, integration_check=false, show_table=true, shape_warning=true,
-                        verbose=true)
+    sfmodel_panel_fit(; spec, method=sfmodel_panel_method(), init=nothing, optim_options=nothing,
+                        jlms_bc_index=true, marginal=true, integration_check=:when_flagged,
+                        show_table=true, shape_warning=true, verbose=true)
 
 Estimate the Wang and Ho (2010) panel stochastic frontier model.
 
@@ -1775,30 +1789,36 @@ Estimate the Wang and Ho (2010) panel stochastic frontier model.
   determinants on E(u), stored in `marginal` (their sample means in `marginal_mean`). For a
   Lomax fit they are NaN where α ≤ 1, where E(u) does not exist, with a warning (unless
   `shape_warning = false`).
-- `integration_check=false`: Run the integration check after the fit: at the estimate, the simulated
-  log-likelihood is evaluated again with four times the draws, and the one-step shift −V·(g_4S − g_S)
-  is reported in standard errors; each part reads OK, CAUTION or FAIL and the result is stored in
-  `result.integration_check`, separately from `converged` and `redflag`. `true` uses the default
-  thresholds (0.1 and 1 for the change in the log-likelihood, 0.1 and 0.5 standard errors for the
-  shift); a NamedTuple with any of `ll_caution`, `ll_fail`, `shift_caution`, `shift_fail` changes
-  them. The thresholds are heuristics.
+- `integration_check=:when_flagged`: The integration check after the fit: at the estimate, the
+  simulated log-likelihood is evaluated again with four times the draws, and the one-step shift
+  −V·(g_4S − g_S) is reported in standard errors; each part reads OK, CAUTION or FAIL and the result is
+  stored in `result.integration_check`, separately from `converged` and `redflag`. `:when_flagged`, the
+  default, runs it only when the fit is flagged, that is, when the estimate shows one of the warning
+  signs recorded in `accuracy` (a shape parameter in a range where the simulation may be less accurate, or a
+  nearly degenerate truncated normal or lognormal); `true` runs it after every fit; `false` does not run it.
+  `true` and `:when_flagged` use the default thresholds (0.1 and 1 for the change in the log-likelihood, 0.1
+  and 0.5 standard errors for the shift); a NamedTuple with any of `ll_caution`, `ll_fail`, `shift_caution`,
+  `shift_fail` runs it after every fit with those thresholds. The thresholds are heuristics.
 - `show_table::Bool=true`: Display estimation results table.
-- `shape_warning::Bool=true`: Print the warning of the shape-range check (an MCI Gamma, Weibull or
-  Lomax fit under the default transformation rule, or an MSLE Lomax fit, whose estimated shape lies
-  below its threshold) and the warning that a Lomax fit's marginal effects are undefined where
-  α ≤ 1. `false` prints neither; `result.shape_check` is stored either way.
+- `shape_warning::Bool=true`: Print the messages of the shape-range check (an MCI Gamma, Weibull or Lomax
+  fit, under any transformation rule, or an MSLE Weibull or Lomax fit, whose estimated shape lies below its
+  threshold) and of the near-degeneracy check (an MCI truncated-normal or lognormal fit, under any
+  transformation rule, whose ratio μ/σᵤ or exp(μ/2)/σ exceeds 0.8·√S), the
+  warning of an integration check that reads CAUTION or FAIL when no detector flagged the fit, and the
+  warning that a Lomax fit's marginal effects are undefined where α ≤ 1. `false` prints none of them;
+  `result.shape_check` and `result.accuracy` are stored either way.
 - `verbose::Bool=true`: Verbose output during estimation.
 
 # Returns
-NamedTuple with fields including `converged`, `loglikelihood`, `coeff` (a homoscedastic coefficient that
+An `SFResult` whose fields include `converged`, `loglikelihood`, `coeff` (a homoscedastic coefficient that
 ended beyond its numerical bound is reported at the bound; see `bound_check`), `std_err`, `var_cov_mat`,
 `jlms` (observation-level, length Σ Tᵢ), `bc` (observation-level, length Σ Tᵢ), `redflag` (0, 1
 or 2; 1 also for a boundary solution), `hessian_flag` (the Hessian part of `redflag`), `bound_check`
 (each parameter at or beyond its numerical bound; see Parameter Bounds in the manual),
-`integration_check`, `shape_check` and `table`.
+`integration_check`, `shape_check`, `accuracy` and `table`.
 
 `integration_check` is the result of the integration check (the option `integration_check`), or
-`nothing` when the check is off: a NamedTuple with `status` (`:OK`, `:CAUTION`, `:FAIL`,
+`nothing` when it did not run: a NamedTuple with `status` (`:OK`, `:CAUTION`, `:FAIL`,
 `:not_available` or `:error`), `reason`, `n_draws` and `n_draws_check` (the fit's draws and
 four times as many), `loglik`, `loglik_check`, `delta_loglik`, `delta_loglik_per_obs`,
 `ll_verdict`, `shift_available`, `shift_note`, `shift`, `shift_se`, `max_shift_se`,
@@ -1808,10 +1828,22 @@ errors, the parameter it belongs to, its estimate and its value after the shift)
 
 `shape_check` is the verdict of the shape-range check, or `nothing` for the models that it does not
 cover: a NamedTuple with `method`, `family`, `parameter`, `rule`, `threshold`, `in_range`, `n_below`,
-`n` (1: one shape per model), `share` and `min_value`. MCI Gamma, Weibull and Lomax fits under the
-default transformation rule, and MSLE Lomax fits, print a warning when the estimated shape lies below
-`threshold` (`in_range` is then `true`), unless the fit passes `shape_warning = false`. It is separate
-from `converged`, `redflag` and `integration_check`.
+`n` (1: one shape per model), `share` and `min_value`. MCI Gamma, Weibull and Lomax fits, under any
+transformation rule (stored in `rule`), and MSLE Weibull and Lomax fits (`rule` is `nothing`) print a message after
+the fit when the estimated shape lies below `threshold` (`in_range` is then `true`; see `accuracy`),
+unless the fit passes `shape_warning = false`. It is separate from `converged`, `redflag` and
+`integration_check`.
+
+`accuracy` is the verdict on the accuracy of the simulated log-likelihood, a NamedTuple `(status, flagged,
+detectors, reason)`. `status` is the verdict of the integration check (`:ok`, `:caution` or `:fail`), or
+`:unverified` when the check did not run, is not available or ended in an error, with the reason in `reason`
+("" otherwise). `detectors` holds `shape` (that of `shape_check`), `degenerate` (the near-degeneracy check: for MCI fits with
+truncated-normal or lognormal inefficiency, under any transformation rule, the ratio μ/σᵤ or exp(μ/2)/σ of u*
+against c·√S: a NamedTuple with `method`, `family`, `ratio`, `rule`, `c`, `n_draws`, `threshold`,
+`in_range`, `n_above`, `n`, `share` and `max_value`; otherwise `nothing`) and `ess` (`nothing`: panel fits
+have no effective-sample-size diagnostic). `flagged` tells whether a detector flagged the fit; each detector
+that flags the fit prints a message that states the check's verdict and says what the user can try, also when
+the check reads OK. It is separate from `converged` and `redflag`.
 """
 function sfmodel_panel_fit(; kwargs...)
     return _wrap_result(Panel_Backend.sfmodel_panel_fit(; kwargs...), :Panel)

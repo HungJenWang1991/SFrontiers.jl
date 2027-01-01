@@ -4157,7 +4157,7 @@ function jlms_bc_indices(Y::AbstractVector{T}, X::AbstractMatrix{T}, Z::Abstract
 end
 
 """
-    jlms_bc_indices(spec::sfmodel_MSLE_spec, p::AbstractVector; chunks::Int=1)
+    jlms_bc_indices(spec::sfmodel_MSLE_spec, p::AbstractVector; chunks::Int=1, ess=nothing)
 
 Compute JLMS and BC efficiency indices using a model specification.
 This is the simplified interface that extracts all configuration from the spec.
@@ -4168,6 +4168,8 @@ This is the simplified interface that extracts all configuration from the spec.
 
 # Keyword Arguments
 - `chunks::Int=1`: Number of groups of observations processed at a time; memory is proportional to N × D / chunks. A fit passes its own `chunks`.
+- `ess=nothing`: a `Ref`, as a fit passes it, that receives the effective sample size of the weights of each
+  observation (a host vector). Nothing is printed either way.
 
 # Returns
 NamedTuple with fields:
@@ -4186,7 +4188,7 @@ println("Mean inefficiency: ", mean(result.jlms))
 ```
 """
 function jlms_bc_indices(spec::sfmodel_MSLE_spec{T}, p::AbstractVector{P};
-                         chunks::Int=1) where {T<:AbstractFloat, P<:Real}
+                         chunks::Int=1, ess=nothing) where {T<:AbstractFloat, P<:Real}
 
     # Extract from spec
     Y, X, Z = spec.depvar, spec.frontier, spec.zvar
@@ -4256,6 +4258,13 @@ function jlms_bc_indices(spec::sfmodel_MSLE_spec{T}, p::AbstractVector{P};
         @. log_w_buffer = -u_buffer + z_buffer
         log_bc_num = logsumexp_rows(log_w_buffer) .- log(P(D))
 
+        # The effective sample size of the weights, when a fit asks for it (`ess`; skipped under AD dual
+        # numbers; no effect on the returned values). ESS = exp(2·logΣw − logΣw²), logΣw = log_denom + log D.
+        if ess !== nothing && P <: AbstractFloat
+            @. log_w_buffer = 2 * z_buffer
+            ess[] = _host_vec(exp.(2 .* (log_denom .+ log(P(D))) .- logsumexp_rows(log_w_buffer)))
+        end
+
         return (jlms=exp.(log_jlms_num .- log_denom),
                 bc=exp.(log_bc_num .- log_denom),
                 likelihood=exp.(log_denom))
@@ -4271,6 +4280,7 @@ function jlms_bc_indices(spec::sfmodel_MSLE_spec{T}, p::AbstractVector{P};
         log_w_buffer = similar(ε, P, chunk_size, D)
         copula_adj_buf = has_copula ? similar(ε, P, chunk_size, D) : z_buffer
         Fv_adj_buf = has_copula ? similar(ε, P, chunk_size, D) : z_buffer
+        ess_out = (ess !== nothing && P <: AbstractFloat) ? similar(ε, P, n_obs) : nothing
 
         for chunk_idx in 1:chunks
             row_start = (chunk_idx - 1) * chunk_size + 1
@@ -4324,7 +4334,14 @@ function jlms_bc_indices(spec::sfmodel_MSLE_spec{T}, p::AbstractVector{P};
             jlms_out[row_start:row_end] .= exp.(log_jlms_chunk .- log_denom_chunk)
             bc_out[row_start:row_end] .= exp.(log_bc_chunk .- log_denom_chunk)
             likelihood_out[row_start:row_end] .= exp.(log_denom_chunk)
+
+            # The effective sample size of this chunk's weights (values unchanged)
+            if ess_out !== nothing
+                @. lw_buf = 2 * z_buf
+                ess_out[row_start:row_end] .= exp.(2 .* (log_denom_chunk .+ log(P(D))) .- logsumexp_rows(lw_buf))
+            end
         end
+        ess_out === nothing || (ess[] = _host_vec(ess_out))
 
         return (jlms=jlms_out, bc=bc_out, likelihood=likelihood_out)
     end
@@ -4480,6 +4497,14 @@ function _detect_log_params(model::MSLEModel, idx, L::Int, hetero::Vector{Symbol
 
     return entries
 end
+
+# The copula of the model as `sfmodel_spec` names it, for the note under the copula table
+# (sf_copula_table_note).
+_copula_family(::NoCopula_MSLE) = :None
+_copula_family(::GaussianCopula_MSLE) = :Gaussian
+_copula_family(::ClaytonCopula_MSLE) = :Clayton
+_copula_family(::Clayton90Copula_MSLE) = :Clayton90
+_copula_family(::GumbelCopula_MSLE) = :Gumbel
 
 """
     _detect_copula_params(model::MSLEModel, idx, coef, stddev)
@@ -4748,6 +4773,9 @@ function print_table(coef::AbstractVector{<:Real}, var_cov_matrix::AbstractMatri
                      formatters=[fmt__printf("%.4f", [2])],
                      compact_printing=true,
                      backend=table_format)
+        # the Clayton, Clayton 90° and Gumbel copulas: how to judge the dependence and test independence
+        _cop_note = sf_copula_table_note(_copula_family(model.copula))
+        isempty(_cop_note) || println(_cop_note)
         println()
         copula_aux_table = copula_aux_data
     end
@@ -4837,8 +4865,8 @@ end
 
 """
     sfmodel_MSLE_fit(; spec, method=sfmodel_method(), init=nothing, optim_options=nothing,
-                     jlms_bc_index=true, marginal=true, integration_check=false, show_table=true,
-                     shape_warning=true, verbose=true)
+                     jlms_bc_index=true, marginal=true, integration_check=:when_flagged,
+                     show_table=true, shape_warning=true, verbose=true)
 
 Estimate a stochastic frontier model using MSLE integration with optional two-stage optimization.
 
@@ -4852,7 +4880,8 @@ This function is a comprehensive wrapper that:
 7. Returns a comprehensive NamedTuple with all results
 
 # Arguments
-- `model::sfmodel_MSLE_spec`: Model specification from `sfmodel_MSLE_spec()`
+- `spec::SFModelSpec_MSLE`: Model specification from `sfmodel_spec()`
+- `method::SFMethodSpec_MSLE`: Method specification from `sfmodel_method()`
 
 # Keyword Arguments
 - `init=nothing`: Initial parameter vector. If nothing, OLS estimates are used for frontier
@@ -4867,17 +4896,22 @@ This function is a comprehensive wrapper that:
   BFGS (see `sfmodel_MSLE_opt`).
 - `jlms_bc_index::Bool=true`: Compute JLMS and BC efficiency indices
 - `marginal::Bool=true`: Compute marginal effects of exogenous determinants on E(u)
-- `integration_check=false`: Run the integration check after the fit: at the estimate, the simulated
-  log-likelihood is evaluated again with four times the draws, and the one-step shift −V·(g_4S − g_S)
-  is reported in standard errors; each part reads OK, CAUTION or FAIL and the result is stored in
-  `result.integration_check`, separately from `converged` and `redflag`. `true` uses the default
-  thresholds (0.1 and 1 for the change in the log-likelihood, 0.1 and 0.5 standard errors for the
-  shift); a NamedTuple with any of `ll_caution`, `ll_fail`, `shift_caution`, `shift_fail` changes
-  them. The thresholds are heuristics.
+- `integration_check=:when_flagged`: The integration check after the fit: at the estimate, the
+  simulated log-likelihood is evaluated again with four times the draws, and the one-step shift
+  −V·(g_4S − g_S) is reported in standard errors; each part reads OK, CAUTION or FAIL and the result is
+  stored in `result.integration_check`, separately from `converged` and `redflag`. `:when_flagged`, the
+  default, runs it only when the fit is flagged, that is, when the estimate shows one of the warning
+  signs recorded in `accuracy` (a shape parameter in a range where the simulation may be less accurate,
+  or a low effective sample size); `true` runs it after every fit; `false` does not run it. `true` and
+  `:when_flagged` use the default thresholds (0.1 and 1 for the change in the log-likelihood, 0.1 and 0.5
+  standard errors for the shift); a NamedTuple with any of `ll_caution`, `ll_fail`, `shift_caution`,
+  `shift_fail` runs it after every fit with those thresholds. The thresholds are heuristics.
 - `show_table::Bool=true`: Print estimation table
-- `shape_warning::Bool=true`: Print the warning of the shape-range check and the warning that a Lomax
-  fit's marginal effects are undefined where α ≤ 1; `false` prints neither (`shape_check` is stored
-  either way)
+- `shape_warning::Bool=true`: Print the message of the shape-range check (see `accuracy`),
+  the warning of an integration check that reads CAUTION or FAIL when no detector flagged the fit, and
+  the warning that a Lomax fit's marginal effects are undefined where α ≤ 1; `false` prints none of them
+  (`shape_check` and `accuracy` are stored either way). The warning about a low effective sample
+  size cannot be turned off.
 - `verbose::Bool=true`: Print detailed progress and results
 
 # Returns
@@ -4885,6 +4919,8 @@ A NamedTuple containing:
 - `converged`: Whether optimization converged; after a BFGS finish (see `finish`), whether the finish converged
 - `iter_limit_reached`: Whether iteration limit was reached; after a BFGS finish, by the finish
 - `n_observations`: Number of observations
+- `depvar_fingerprint`: `(nobs, crc32c)`, the number of observations and a checksum of the dependent
+  variable (no data); `lrtest` compares the fingerprints of its two fits
 - `loglikelihood`: Log-likelihood value
 - `table`: Coefficient table matrix
 - `coeff`: Coefficient vector. A homoscedastic coefficient that ended beyond its numerical bound is
@@ -4942,19 +4978,29 @@ A NamedTuple containing:
   `(parameter, label, coefficient, side, bound, scalar, n_at, n, share, moved, coef_before)`;
   filled whatever `verbose` and `show_table` are.
 - `integration_check`: the result of the integration check (the option `integration_check`), or
-  `nothing` when the check is off: a NamedTuple with `status` (`:OK`, `:CAUTION`, `:FAIL`,
+  `nothing` when it did not run: a NamedTuple with `status` (`:OK`, `:CAUTION`, `:FAIL`,
   `:not_available` or `:error`), `reason`, `n_draws` and `n_draws_check` (the fit's draws and
   four times as many), `loglik`, `loglik_check`, `delta_loglik`, `delta_loglik_per_obs`,
   `ll_verdict`, `shift_available`, `shift_note`, `shift`, `shift_se`, `max_shift_se`,
   `max_shift_param`, `max_shift_estimate`, `max_shift_onestep` (the largest shift in standard
   errors, the parameter it belongs to, its estimate and its value after the shift),
   `shift_verdict`, `thresholds` and `seconds`. It is separate from `converged` and `redflag`.
-- `shape_check`: the verdict of the shape-range check for Lomax fits, `nothing` for the other
+- `shape_check`: the verdict of the shape-range check for Weibull and Lomax fits, `nothing` for the other
   families: a NamedTuple with `method`, `family`, `parameter`, `rule` (`nothing`), `threshold`,
-  `in_range`, `n_below`, `n`, `share` and `min_value`. A Lomax fit whose estimated shape α lies below
-  `threshold` for some observations prints a warning (unless `shape_warning = false`); `in_range` is then
+  `in_range`, `n_below`, `n`, `share` and `min_value`. A fit whose estimated shape (Weibull k, Lomax α) lies below
+  `threshold` for some observations prints a message (see `accuracy`); `in_range` is then
   `true`, `n_below` of the `n` observations (the share `share`) lie below it, and `min_value` is the
   smallest value. It is separate from `converged`, `redflag` and `integration_check`.
+- `accuracy`: the verdict on the accuracy of the simulated log-likelihood, a NamedTuple `(status, flagged,
+  detectors, reason)`. `status` is the verdict of the integration check (`:ok`, `:caution` or `:fail`),
+  or `:unverified` when the check did not run, is not available or ended in an error, with the reason in
+  `reason` ("" otherwise). `detectors` holds the verdicts evaluated at the estimate of every fit: `shape`
+  (that of `shape_check`), `degenerate` (`nothing`: MSLE has no near-degeneracy check) and `ess`, the effective sample
+  size of the JLMS/BC weights, a NamedTuple with `method`, `threshold` (10), `in_range`, `n_below`, `n`,
+  `share`, `min_value`, `n_draws` and `detector`. `flagged` tells whether a detector flagged the fit; a
+  detector that flags the fit prints a message that states the check's verdict and says what the user can
+  try (the effective sample size prints none when the check reads OK). It is separate from `converged` and
+  `redflag`.
 - `list`: OrderedDict containing all results
 
 # Example
@@ -4964,29 +5010,32 @@ y = df.y
 X = hcat(ones(length(y)), df.x1, df.x2)
 Z = hcat(ones(length(y)), df.z1)
 
-# Construct model specification
-m = sfmodel_MSLE_spec(
+# Step 1: Model specification (what to estimate)
+myspec = sfmodel_spec(
     depvar = y,
     frontier = X,
     zvar = Z,
     noise = :Normal,
     ineff = :TruncatedNormal,
-    hetero = Symbol[],
+    hetero = Symbol[]
+)
+
+# Step 2: Method specification (how to estimate)
+mymeth = sfmodel_method(
+    method = :MSLE,
     n_draws = 2^12
 )
 
-
-
-# Construct initial values
+# Step 3: Initial values
 p0 = sfmodel_MSLE_init(
-    spec = m,
+    spec = myspec,
     frontier = X \\ y,  # OLS
     mu = [0.0],
     ln_sigma_u_sq = (0.0),
     ln_sigma_v_sq = (0.0)
 )
 
-# Prepare optimization options
+# Step 4: Optimization options
 myopt = sfmodel_MSLE_opt(
     warmstart_solver = NelderMead(),
     warmstart_opt = (iterations = 400, g_abstol = 1e-5),
@@ -4994,9 +5043,10 @@ myopt = sfmodel_MSLE_opt(
     main_opt = (iterations = 2000, g_abstol = 1e-8)
 )
 
-# Estimate the model
+# Step 5: Estimate
 result = sfmodel_MSLE_fit(
-    spec = m,
+    spec = myspec,
+    method = mymeth,
     init = p0,
     optim_options = myopt,
     marginal = true,
@@ -5017,13 +5067,13 @@ function sfmodel_MSLE_fit(;
     optim_options=nothing,
     jlms_bc_index::Bool=true,
     marginal::Bool=true,
-    integration_check=false,
+    integration_check=:when_flagged,
     show_table::Bool=true,
     shape_warning::Bool=true,
     verbose::Bool=true
 )
-    # The thresholds of the integration check after the fit, or `nothing` when it is off; an invalid
-    # value is an error before anything is computed.
+    # The thresholds of the integration check after the fit, or `nothing` with `integration_check = false`;
+    # an invalid value is an error before anything is computed.
     _ic_settings = sf_integration_settings(integration_check)
 
     # Assemble internal struct from spec + method
@@ -5281,31 +5331,39 @@ function sfmodel_MSLE_fit(;
 
     stddev = _stderr_from_vcov(var_cov_matrix)  # non-PD vcov ⇒ NaN SEs (no DomainError); keeps stderror(r) NaN-consistent with sqrt.(diag(vcov(r))).
 
-    # ========== Shape-Range Check ==========
-    # For the Lomax, a warning when the estimated shape lies where the default number of draws is unreliable
-    # (SF_SHAPE_RANGES, src/sf_accuracy.jl); the verdict is stored and no number changes. `spec.zvar` is the
-    # host copy of Z.
+    # ========== Accuracy: the Detectors, the Integration Check, the Messages ==========
+    # At the estimate (src/sf_accuracy.jl), whatever `jlms_bc_index`, `show_table`, `verbose` and `shape_warning`
+    # are: the detectors, the integration check when it is due (by default only when a detector flags the fit;
+    # always with `integration_check = true`), and one message for each detector that flags the fit, which
+    # states the check's verdict (the effective sample size prints none when the check reads OK). The check
+    # evaluates the simulated log-likelihood again with four times the draws, in four times `chunks` groups, and
+    # the one-step shift that they imply, in standard errors; its draws are built without the warning about
+    # identical draws, which would name the check's number of draws rather than the fit's. The verdicts are
+    # stored in `shape_check`, `integration_check` and `accuracy`; no number of the fit changes. `spec.zvar` is
+    # the host copy of Z.
+    # The detectors: the shape-range check (SF_SHAPE_RANGES: the Weibull and the Lomax), and the effective sample size of the
+    # weights of the JLMS/BC indices at the reported coefficients (kept below when `jlms_bc_index`), a detector as
+    # for MCI (SF_MSLE_ESS_DETECTOR). MSLE has no near-degeneracy check.
+    _S = size(model.draws_2D, 2)
     _sc_entry = sf_shape_entry(:MSLE, model.ineff, nothing)
-    _sc = _sc_entry === nothing ? nothing :
-        sf_shape_check(_sc_entry, getproperty(get_ineff_vals(model.model.ineff, _coevec, model.idx, spec.zvar,
-                                                             model.constants), _sc_entry.parameter);
-                       shape_warning = shape_warning)
-
-    # ========== Integration Check (optional) ==========
-    # At the estimate: the simulated log-likelihood again with four times the draws, and the one-step
-    # shift that they imply, in standard errors (src/sf_accuracy.jl). The draws with four times
-    # `n_draws` are built without the warning about identical draws, which would name the check's
-    # number of draws rather than the fit's.
-    _ic = _ic_settings === nothing ? nothing :
-        sf_run_integration_check(_ic_settings;
-            S = size(model.draws_2D, 2), n_obs = N, ll = -_fmin, theta = _coevec, nll_S = _lik,
+    _det_shape = _sc_entry === nothing ? nothing :
+        sf_shape_detector(_sc_entry, getproperty(get_ineff_vals(model.model.ineff, _coevec, model.idx, spec.zvar,
+                                                                model.constants), _sc_entry.parameter))
+    _sc = _det_shape === nothing ? nothing : _det_shape.verdict
+    _ess = Ref{Any}(nothing)
+    eff_result = jlms_bc_indices(model, coef_moved; chunks = model.chunks, ess = _ess)
+    _det_ess = _ess[] === nothing ? nothing : sf_ess_detector(:MSLE, _ess[], _S; family = model.ineff)
+    _ic, _acc = sf_accuracy_after_fit(integration_check, :MSLE, (_det_shape, nothing, _det_ess);
+        shape_warning = shape_warning,
+        run_check = () -> sf_run_integration_check(_ic_settings;
+            S = _S, n_obs = N, ll = -_fmin, theta = _coevec, nll_S = _lik,
             build_nll_4S = () -> begin
                 m4 = _assemble_MSLE_spec(spec, _with_draws(method, 4 * method.n_draws, min(N, 4 * method.chunks));
                                          warn_repeated = false)
                 p -> qmc_nll(m4, p; chunks = m4.chunks)
             end,
             V = var_cov_matrix, se = stddev, hessian_flag = vcov_result.hessian_flag,
-            names = model.varnames, unavailable = sf_integration_unavailable(method, N))
+            names = model.varnames, unavailable = sf_integration_unavailable(method, N)))
 
     # The reported coefficients from here on: a homoscedastic coefficient beyond its bound at the bound. The Hessian,
     # the standard errors and the checks above are those at the optimizer's point.
@@ -5313,7 +5371,6 @@ function sfmodel_MSLE_fit(;
 
     # ========== JLMS and BC Indices ==========
     if jlms_bc_index
-        eff_result = jlms_bc_indices(model, _coevec; chunks = model.chunks)
         # Store jlms/bc on host: post-estimation analysis reads them repeatedly,
         # so one bulk device→host copy here beats a transfer per use
         # (no-op for CPU fits).
@@ -5396,6 +5453,7 @@ function sfmodel_MSLE_fit(;
     _dicRES[:iter_limit_reached] = Optim.iteration_limit_reached(_optres)
     _dicRES[:_______________] = "___________________"
     _dicRES[:n_observations] = N
+    _dicRES[:depvar_fingerprint] = sf_depvar_fingerprint(spec.depvar)   # the user's depvar, host copy
     _dicRES[:loglikelihood] = -_fmin          # at the reported coefficients
     _dicRES[:table] = table_result !== nothing ? table_result.table : nothing
     _dicRES[:coeff] = _coevec
@@ -5429,8 +5487,9 @@ function sfmodel_MSLE_fit(;
     _dicRES[:redflag] = redflag
     _dicRES[:hessian_flag] = vcov_result.hessian_flag   # the Hessian part of redflag
     _dicRES[:bound_check] = bc                # each parameter at or beyond its numerical bound
-    _dicRES[:integration_check] = _ic         # nothing when the option is off
-    _dicRES[:shape_check] = _sc               # nothing for the families and rules SF_SHAPE_RANGES does not cover
+    _dicRES[:integration_check] = _ic         # nothing when the check did not run
+    _dicRES[:shape_check] = _sc               # nothing for the families SF_SHAPE_RANGES does not cover
+    _dicRES[:accuracy] = _acc                 # the verdict of the check and of the detectors
     _dicRES[:______________________] = "___________________"
     _dicRES[:GPU] = method.GPU
     # Report the number of draws actually used and whether user draws were

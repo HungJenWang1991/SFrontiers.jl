@@ -118,3 +118,4 @@ The record is the release run of the full sweep on an NVIDIA GeForce RTX 5090.
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | NVIDIA GeForce RTX 5090 | 591.86 (CUDA 13.1.0) | 13.1.0 | 5.9.6 | 1.12.6 | 2.0.0 | 2026-10-30 | 83 | 80 | 3 | 0 | Float64 8.9e-13 (T2-MCI-HN-copulaClayton, fixed_jlms); Float32 9.5e-06 (T4-float32-long-MCI-HN, fixed_jlms) | 15.9 min |
 | NVIDIA GeForce RTX 5090 | 591.86 (CUDA 13.1.0) | 13.4.0 | 6.4.2 | 1.13.3 | 2.0.0 | 2026-10-31 | 83 | 81 | 2 | 0 | Float64 1.6e-12 (T2-MCI-HN-copulaClayton, fixed_jlms); Float32 9.5e-06 (T4-float32-long-MCI-HN, fixed_jlms) | 14.3 min |
+| NVIDIA GeForce RTX 5090 | 610.88 (CUDA 13.3.0) | 13.4.0 | 6.4.2 | 1.13.3 | 2.1.0 | 2026-12-27 | 83 | 81 | 2 | 0 | Float64 1.6e-12 (T2-MCI-HN-copulaClayton, fixed_jlms); Float32 9.5e-06 (T4-float32-long-MCI-HN, fixed_jlms) | 15.9 min |

@@ -5,7 +5,7 @@
 
 **Stochastic frontier analysis in Julia, from the classic normal–half-normal model to Student-t noise, Weibull or Lomax inefficiency, and copula dependence, in one workflow.**
 
-SFrontiers.jl estimates the classic models by analytic maximum likelihood. Every other model is estimated by simulated maximum likelihood, made accurate by automatic differentiation and fast by GPU computing. Where both approaches apply, their estimates agree closely, and switching between them takes one argument.
+SFrontiers.jl estimates the classic models by analytic maximum likelihood, and the Chen–Schmidt–Wang and true random-effects panel models by maximum likelihood with one-dimensional quadrature. Every other model is estimated by simulated maximum likelihood, made accurate by automatic differentiation and fast by GPU computing. Where both approaches apply, their estimates agree closely, and switching between them takes one argument.
 
 ## Features
 
@@ -43,7 +43,7 @@ using Pkg
 Pkg.add("SFrontiers")
 ```
 
-SFrontiers.jl requires Julia 1.10 or later. For GPU computing, also install [CUDA.jl](https://github.com/JuliaGPU/CUDA.jl) and load it **before** SFrontiers.jl (`using CUDA, SFrontiers`).
+SFrontiers.jl requires Julia 1.10 or later. For GPU computing, also install [CUDA.jl](https://github.com/JuliaGPU/CUDA.jl), version 6.4 or earlier, and load it **before** SFrontiers.jl (`using CUDA, SFrontiers`).
 
 ## Quick Start
 

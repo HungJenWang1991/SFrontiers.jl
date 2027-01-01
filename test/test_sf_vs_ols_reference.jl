@@ -5,13 +5,17 @@
 # runtests.jl includes every test file into one module whose constants include `X` and `y`.
 
 using SFrontiers, Test, Random, Statistics, Optim, StatsAPI
-using StatsFuns: chisqccdf
+using StatsFuns: chisqccdf, chisqinvcdf
 using DataFrames: DataFrame
 
 @testset "sf_vs_ols and the mixed χ² table" begin
     _svo_msg(r) = try sf_vs_ols(r); "" catch err; sprint(showerror, err) end
     # A result that carries only the backend tag and the spec, which is all the refusal reads.
     _svo_dummy(sp) = SFrontiers.SFResult((loglikelihood = -1.0, OLS_loglikelihood = -2.0), :MSLE, sp)
+    # sf_vs_ols accepts the stand-in result, which carries no draw settings and no integration check, with
+    # one warning: its simulated log-likelihood has not been verified.
+    _svo_accepted(r) = (@test_logs (:warn, r"^sf_vs_ols: the unrestricted log-likelihood is simulated \(MSLE\) " *
+                                    r"and the restricted one is computed without simulation") _svo_msg(r)) == ""
     # Runs f() with stdout sent to a file; returns the value of f() and the printed text.
     function _svo_captured_stdout(f)
         old = stdout
@@ -56,14 +60,17 @@ using DataFrames: DataFrame
                                                          show_table = true, verbose = false))
         @test occursin("OLS (frontier-only) log-likelihood", out)
 
-        # The same model fitted by simulation is accepted too, without any log record.
+        # The same model fitted by simulation is accepted too. sf_vs_ols then warns once that the simulation error
+        # of the fit enters the statistic in full, and prints a simulation line.
         sim_opt = sfmodel_opt(warmstart_solver = NelderMead(), warmstart_opt = (iterations = 40,),
                               main_solver = Newton(), main_opt = (iterations = 30,))
         for m in (:MSLE, :MCI)
             r = sfmodel_fit(spec = sp, method = sfmodel_method(method = m, n_draws = 64), optim_options = sim_opt,
                             marginal = false, show_table = false, verbose = false)
-            @test_logs sf_vs_ols(r)
-            @test sf_vs_ols(r).dof == 1
+            ts = @test_logs (:warn, Regex("^sf_vs_ols: the unrestricted log-likelihood is simulated \\($m, 64 " *
+                                          "draws\\)")) sf_vs_ols(r)
+            @test ts.dof == 1 && ts.simulated === :unrestricted
+            @test startswith(ts.simulation_note, "the unrestricted log-likelihood is simulated ($m, 64 draws)")
         end
 
         # The `dof` keyword is gone: any value other than `nothing` raises an error.
@@ -82,17 +89,51 @@ using DataFrames: DataFrame
         @test t_c.dof == 1 && t_c.mixed
         @test t_c.LR ≈ t.LR atol = 1e-4
         for zv in (fill(2.0, n, 1), hcat(ones(n), fill(3.0, n)))
-            @test _svo_msg(_svo_dummy(_svo_hspec(zv))) == ""
+            @test _svo_accepted(_svo_dummy(_svo_hspec(zv)))
         end
         # the macro form, `@zvar(cons)`
         df = DataFrame(hcat(y, X), [:y, :cons, :x1, :x2, :x3, :x4, :x5, :x6])
         sp_m = sfmodel_spec(@useData(df), @depvar(y), @frontier(cons, x1, x2, x3, x4, x5, x6), @zvar(cons);
                             noise = :Normal, ineff = :HalfNormal, hetero = [:sigma_u_sq], type = :prod)
-        @test _svo_msg(_svo_dummy(sp_m)) == ""
+        @test _svo_accepted(_svo_dummy(sp_m))
         # a `zvar` column that varies is still refused, and so is an all-zero `zvar`, which fixes σᵤ² at 1
         @test occursin("heteroscedasticity coefficients of sigma_u_sq",
                        _svo_msg(_svo_dummy(_svo_hspec(hcat(ones(n), X[:, 2])))))
         @test occursin("heteroscedasticity coefficients of sigma_u_sq", _svo_msg(_svo_dummy(_svo_hspec(zeros(n, 1)))))
+    end
+
+    @testset "a negative statistic, and a log-likelihood that is not finite" begin
+        # hand-made results of the accepted model: the fit's log-likelihood and that of OLS
+        rng = Xoshiro(20261229)
+        n = 200
+        X = hcat(ones(n), randn(rng, n))
+        y = X * [1.0, 0.5] .+ 0.3 .* randn(rng, n) .- abs.(0.6 .* randn(rng, n))
+        sp = sfmodel_spec(depvar = y, frontier = X, noise = :Normal, ineff = :HalfNormal, type = :prod)
+        _hand(ll, ll_ols, m) = SFrontiers.SFResult((loglikelihood = ll, OLS_loglikelihood = ll_ols), m, sp)
+        negative = "sf_vs_ols: the LR statistic is negative (-3.0): the frontier fit has a lower log-likelihood than " *
+                   "OLS, which is its limit as σᵤ → 0. The fit did not reach its maximum"
+        # method = :MLE: the only warning of the call; the numbers are those of the statistic
+        t = @test_logs (:warn, negative * ".") sf_vs_ols(_hand(-101.5, -100.0, :MLE))
+        @test t.LR == -3.0 && t.pvalue == 1.0 && (t.ll_restricted, t.ll_unrestricted) == (-100.0, -101.5)
+        # a simulated fit: the last clause, joined with the other warnings of the call
+        for m in (:MSLE, :MCI)
+            logs, t = Test.collect_test_logs(() -> sf_vs_ols(_hand(-101.5, -100.0, m)))
+            w = only(string(l.message) for l in logs)
+            @test startswith(w, "sf_vs_ols: the unrestricted log-likelihood is simulated ($m) ")
+            @test endswith(w, "\n" * negative * ", or, for a simulated fit, the difference is simulation error.")
+            @test t.LR == -3.0
+        end
+        # below zero by less than rounding (√eps·max(1, |ℓ_OLS|, |ℓ_SF|)): no warning; by more: the warning
+        tol = sqrt(eps(Float64)) * 100
+        @test (@test_logs sf_vs_ols(_hand(-100.0 - 0.4 * tol, -100.0, :MLE))).LR < 0
+        @test_logs (:warn, r"LR statistic is negative") sf_vs_ols(_hand(-100.0 - tol, -100.0, :MLE))
+        # a log-likelihood that is not finite: an error that names it
+        for (v, txt) in ((NaN, "NaN"), (-Inf, "-Inf")), m in (:MLE, :MSLE)
+            @test_throws ArgumentError("sf_vs_ols: the log-likelihood of the fit is not finite ($txt), so the test " *
+                                       "cannot be computed.") sf_vs_ols(_hand(v, -100.0, m))
+            @test_throws ArgumentError("sf_vs_ols: the OLS log-likelihood stored in the result is not finite ($txt), " *
+                                       "so the test cannot be computed.") sf_vs_ols(_hand(-100.0, v, m))
+        end
     end
 
     @testset "refused cross-sectional models" begin
@@ -195,5 +236,36 @@ using DataFrames: DataFrame
         errs = [abs(tab[k, col] - SFrontiers._mixed_quantile(k, 1 - level))
                 for k in 1:40 for (col, level) in ((2, 0.10), (3, 0.05), (4, 0.025), (5, 0.01))]
         @test maximum(errs) <= 0.003
+    end
+
+    @testset "critical values above 200" begin
+        ps = (p10 = 0.90, p05 = 0.95, p025 = 0.975, p01 = 0.99)
+        # hand-made results of the two fits of a test with 200 restrictions
+        _hand(ll) = SFrontiers.SFResult((loglikelihood = ll, n_observations = 1000), :MLE)
+        cv = lrtest(_hand(-500.0), _hand(-390.0); dof = 200).critical_values
+        @test round.(values(cv); digits = 2) == (226.02, 233.99, 241.06, 249.45)
+        mv = lrtest(_hand(-500.0), _hand(-390.0); dof = 200, mixed = true).critical_values
+        for k in (156, 157, 200, 1000)
+            plain, mixture = SFrontiers._chisq_crits(k), SFrontiers._mixed_crits(k)
+            k == 200 && @test cv == plain && mv == mixture
+            for q in keys(ps)
+                @test plain[q] ≈ chisqinvcdf(k, ps[q]) rtol = 1e-9
+                @test 1 - SFrontiers._mixed_chisq_pvalue(mixture[q], k) ≈ ps[q] rtol = 1e-9
+                @test chisqinvcdf(k - 1, ps[q]) < mixture[q] < plain[q]
+            end
+        end
+        # below 200 the bracket stays (0, 200), so the values do not depend on its extension
+        function _fixed(cdf, p)
+            lo, hi = 0.0, 200.0
+            for _ in 1:80
+                mid = 0.5 * (lo + hi)
+                cdf(mid) < p ? (lo = mid) : (hi = mid)
+            end
+            return 0.5 * (lo + hi)
+        end
+        for k in (1, 6, 40, 155), p in ps
+            @test SFrontiers._chisq_quantile(k, p) == _fixed(x -> 1 - chisqccdf(k, x), p) < 200
+            @test SFrontiers._mixed_quantile(k, p) == _fixed(x -> 1 - SFrontiers._mixed_chisq_pvalue(x, k), p) < 200
+        end
     end
 end

@@ -733,10 +733,13 @@ function _predict_eff_mci(r::SFResult, spec, Xn_in, Zn_in, yn_in;
     # user's sfmodel_method(transformation=…) override, or the distribution
     # default when none was given — reproducing bit-identical predict-on-training
     # for ineff distributions whose T-approach rule differs from the direct
-    # quantile (e.g. Lognormal, Lomax, HalfNormal, TruncatedNormal under
-    # :logistic_1_rule). Fall back to the default only when unavailable.
+    # quantile (e.g. Lognormal, HalfNormal, TruncatedNormal under
+    # :logistic_1_rule, Lomax under :logistic_2_rule). A result without a stored
+    # rule can only come from a version before 2.1.0, and it is read with the
+    # default rule of those versions (`_default_rule_before_v2_1`). The rule also
+    # sets the remedy of the warning on a small effective sample size.
     trans_rule = (hasproperty(r, :model) && hasproperty(r.model, :transformation)) ?
-        r.model.transformation : MCI_Backend.default_transformation_rule(spec.ineff)
+        r.model.transformation : MCI_Backend._default_rule_before_v2_1(spec.ineff)
     trans_func, jacob_func = MCI_Backend.resolve_transformation(trans_rule)
 
     sgn_int = Int(_frontier_sign(r))
@@ -763,6 +766,7 @@ function _predict_eff_mci(r::SFResult, spec, Xn_in, Zn_in, yn_in;
         trans = trans_func, jacob = jacob_func,
         copula_vals = copula_vals,
         scaling_h   = scaling_h,
+        rule        = trans_rule,
     )
 
     return bc ? collect(out.bc) : collect(out.jlms)
@@ -895,10 +899,12 @@ end
 # Shared draws (a length-D vector): every firm uses the same draws, so the
 # firm map does not apply.
 #
-# Transformation rule: `r.transformation` is the user-specified rule from
-# fit (`nothing` = distribution default). Forwarded verbatim to the panel
-# internal spec so `resolve_panel_transformation` reproduces fit-time
-# behavior.
+# Transformation rule: an MCI result holds the rule of its fit as a Symbol
+# (`r.transformation`), and it is passed to the panel internal spec, so
+# `resolve_panel_transformation` reproduces the fit. An MCI result that holds
+# `nothing` was made by a version before 2.1.0, which stored `nothing` for a
+# fit at the default rule; it is read with the default rule of those versions
+# (`MCI_Backend._default_rule_before_v2_1`). An MSLE result holds `nothing`.
 #
 # User-supplied `draws=` at fit time: the fit keeps them as its block, so
 # predict uses them when `draws=` is omitted; `draws=` replaces the stored
@@ -976,6 +982,9 @@ function _predict_eff_panel_tfe(r::SFResult, spec, Xn_in, Zn_in, yn_in, id_in;
     method_sym = hasproperty(r, :estimation_method) ? Symbol(r.estimation_method) :
                  Symbol(pspec.ineff == :Gamma ? :MCI : :MSLE)
     trans_sym  = hasproperty(r, :transformation) ? r.transformation : nothing
+    if method_sym === :MCI && trans_sym === nothing
+        trans_sym = MCI_Backend._default_rule_before_v2_1(pspec.ineff)
+    end
 
     internal_spec = Panel_Backend._PanelInternalSpec{T}(
         y_tilde, x_tilde, Zn_T,

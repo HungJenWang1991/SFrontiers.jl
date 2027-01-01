@@ -392,6 +392,21 @@ function sfmodel_spec(;
 end  # end of sfmodel_spec()
 
 
+#* ---- Internal: the firm ids of the data block ----
+
+# The firm ids as a numeric column. Ids that are numbers stay as they are when Float64, the type of the data block,
+# holds each of them exactly. Any other ids (strings, symbols, dates, whole numbers that Float64 would round, such as
+# 2^53 + 1) are replaced by 1, 2, ... in order of first appearance: this backend uses the ids only to collect the
+# rows of each firm, by equality and in that order. An id that is `missing` or NaN is an error.
+function _numeric_ids(id::AbstractVector)
+    any(x -> (x == x) !== true, id) &&     # `missing` and NaN: not equal to themselves, so they belong to no firm
+        error("id column has missing values (`missing` or `NaN`): every observation needs a firm identifier.")
+    all(x -> x isa Real && isequal(x, Float64(x)), id) && return id
+    number = Dict{Any, Int}()
+    return [get!(number, x, length(number) + 1) for x in id]
+end
+
+
 #* ---- Internal: populate _dicM and tagD for backward compatibility ----
 
 function _sfmodel_spec_populate_dicM!(
@@ -492,7 +507,7 @@ function _sfmodel_spec_populate_dicM!(
     end
 
     if idvar_vec !== nothing
-        comDF = hcat(comDF, idvar_vec)
+        comDF = hcat(comDF, _numeric_ids(idvar_vec))
         push!(all_varnames, :idvar_col)
         _dicM[:idvar] = [:idvar_col]
     end
@@ -743,6 +758,7 @@ function sfmodel_spec(arg::Vararg; message::Bool=false)
 
         (_dicM[:dist] !== nothing) || throw("You need to specify dist().")
         (_dicM[:type] !== nothing) || throw("You need to specify type().")
+        _dicM[:type] = [_frontier_type(_dicM[:type], "sfmodel_spec")]
 
         s = uppercase(String(_dicM[:dist][1])[1:1])
 
@@ -1376,7 +1392,7 @@ function sfmodel_fit(;
 
      _porc::Int64 = 1
 
-     if (_dicM[:type] == [:cost])
+     if _frontier_type(_dicM[:type], "sfmodel_fit") == :cost
          _porc = -1
      end
 
@@ -1844,6 +1860,8 @@ function sfmodel_fit(;
       _dicRES[:iter_limit_reached] = Optim.iteration_limit_reached(_optres)
       _dicRES[:_______________] = "___________________"  #33
       _dicRES[:n_observations]  = num.nofobs
+      # the depvar column of the data the fit read, in the user's row order (getvar demeans panel data)
+      _dicRES[:depvar_fingerprint] = sf_depvar_fingerprint(sfdat[!, _dicM[:depvar][1]])
       _dicRES[:loglikelihood]   = -_fmin          # at the reported coefficients
       _dicRES[:table]           = [table][1]
       _dicRES[:coeff]           = _coevec
@@ -1901,6 +1919,7 @@ function sfmodel_fit(;
       _dicRES[:redflag]          = redflag
       _dicRES[:hessian_flag]     = _hess.hessian_flag   # the Hessian part of redflag
       _dicRES[:bound_check]      = bc                   # each parameter at or beyond its numerical bound
+      _dicRES[:accuracy]         = sf_accuracy_exact()  # no simulation: status :exact
       _dicRES[:varnames]         = varlist[2:end]  # real variable names (strip header placeholder)
 
      #* ----- Delete optional keys that have value nothing,

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """
-    sfmodel_MoMTest(<keyword arguments>)
+    sfmodel_MoMTest((:type, [type]), (:dist, [dist]), (:depvar, [depvar]), (:frontier, [x1, x2, ...]);
+                    data, ω=1.0, omega=1.0, level=0.05, verbose=true, testonly=false)
 
 Provide method-of-moments (MoM) tests on the distribution assumptions of the
 composed error (v-u or v+u) of stochastic frontier models. Also provide MoM
@@ -12,13 +13,15 @@ efficiency (BC) index. Return various results in a distionary.
 
 # Arguments
 
-- `sfdist(::Vararg)`: the distribution assumption of the one-sided stochastic
+The first four are pairs of a name and a vector of symbols, in any order.
+
+- `(:type, [type])`: whether the model is a production frontier (`:prod` or `:production`)
+  or a cost frontier (`:cost`). Any other type is an error.
+- `(:dist, [dist])`: the distribution assumption of the one-sided stochastic
   variable (aka inefficiency term) of the model. Currently the
-  choices include `half` (or `h`) and `exponential` (or `expo`, `e`)
-- `sftype(::Vararg)`: whether the model is a `production` (or `prod`) frontier
-  or a `cost` frontier.
-- `@depvar(::Vararg)`: the dependent variable from the `data`.
-- `@frontier(::Vararg)`: a list of variables, separated by commas, in the frontier function.
+  choices include half normal (`:h` or `:half`) and exponential (`:e` or `:expo`).
+- `(:depvar, [depvar])`: the column of `data` that holds the dependent variable.
+- `(:frontier, [x1, x2, ...])`: the columns of `data` in the frontier function, the constant included.
 - `data::DataFrames`: the data in the DataFrames format.
 - `omega (or ω)::Union{Real, Vector, Tuple}=<a vector of numbers>`:
   The `ω` parameter used in the test. It could take the form of a single value
@@ -45,11 +48,10 @@ efficiency (BC) index. Return various results in a distionary.
 
 # Examples
 ```julia-repl
-julia> df = DataFrame(CSV.File("demodata.csv"))
+julia> using SFrontiers, CSV, DataFrames
+julia> df = DataFrame(CSV.File("demodata.csv"))  # with the columns y and x1
 julia> df[!, :_cons] .=1.0;
-julia> res = sfmodel_MoMTest(sftype(prod), sfdist(expo),
-                             @depvar(y), @frontier(_cons, x1, x2, x3),
-                             data=df, ω=(0.5,1,2))          
+julia> res = sfmodel_MoMTest((:type, [:prod]), (:dist, [:e]), (:depvar, [:y]), (:frontier, [:_cons, :x1]); data = df)
 julia> res.list  # a list of the saved results
 julia> res.jlms  # the JLMS inefficiency index
 ```
@@ -77,7 +79,7 @@ function sfmodel_MoMTest(arg::Vararg; data::DataFrame, ω::Union{Vector, Real, T
     end
 
     if length(keys(_dicMoM)) > 4  # should have only 4 at this moment
-       throw("For the MoM model specification, only `sftype`, `sfdist`, `@depvar`, and `@frontier` are needed. You apparently provided more than these.")  
+       throw("For the MoM model specification, only the pairs `:type`, `:dist`, `:depvar`, and `:frontier` are needed. You apparently provided more than these.")  
     end        
 
     if typeof(data) != DataFrame
@@ -108,7 +110,7 @@ function sfmodel_MoMTest(arg::Vararg; data::DataFrame, ω::Union{Vector, Real, T
     end
 
     s = uppercase(String(_dicMoM[:dist][1])[1:1])  # s = "H"(half), s = "E"(exponential)
-    if _dicMoM[:type][1] == :cost
+    if _frontier_type(_dicMoM[:type], "sfmodel_MoMTest") == :cost
         _porc = -1.0
     else
         _porc = 1.0

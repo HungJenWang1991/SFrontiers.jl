@@ -1,4 +1,4 @@
-# The optional integration check of MCI and MSLE fits, `sfmodel_fit(..., integration_check = ...)`:
+# The integration check of MCI and MSLE fits, `sfmodel_fit(..., integration_check = ...)`:
 # its settings, the verdict computed from its inputs, the handling of errors inside the check, the
 # out-of-memory test, and fits with the check on. In the fits, the check's log-likelihood and shift are
 # recomputed independently from a fit's draws with four times `n_draws` and four times `chunks`; the check
@@ -45,6 +45,22 @@ import Distributions
     @testset "settings" begin
         @test SFA.sf_integration_settings(false) === nothing
         @test SFA.sf_integration_settings(true) == DEF
+        @test SFA.sf_integration_settings(:when_flagged) == DEF
+        msg_sym = try
+            SFA.sf_integration_settings(:always)
+            ""
+        catch err
+            sprint(showerror, err)
+        end
+        @test occursin("must be true, false, :when_flagged, or a NamedTuple", msg_sym)
+        # when the check runs: always with true or thresholds, never with false, with :when_flagged only when a
+        # detector fired
+        for flagged in (false, true)
+            @test SFA.sf_integration_runs(true, flagged)
+            @test SFA.sf_integration_runs((ll_caution = 0.2,), flagged)
+            @test !SFA.sf_integration_runs(false, flagged)
+            @test SFA.sf_integration_runs(:when_flagged, flagged) == flagged
+        end
         @test SFA.sf_integration_settings((ll_caution = 0.2,)) ==
               (ll_caution = 0.2, ll_fail = 1.0, shift_caution = 0.1, shift_fail = 0.5)
         @test_throws ArgumentError SFA.sf_integration_settings((foo = 1,))

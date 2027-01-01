@@ -97,11 +97,28 @@ sftype(cost)
 """    
 function sftype(arg::Vararg) 
    (length(arg)==1) || throw("`sftype()` in sfmodel_spec should be either production, prod, or cost.")    
-   if (arg[1]!=production) && (arg[1]!=prod) && (arg[1]!=cost)
+
+   # The names are fixed: `Symbol(cost)` would carry the module path where `Main` does not see `cost`.
+   if arg[1] == cost
+        ty = :cost
+   elseif arg[1] == prod
+        ty = :prod
+   elseif arg[1] == production
+        ty = :production
+   else
         throw("`sftype()` in sfmodel_spec should be either production, prod, or cost.")    
    end
-   return (:type, [Symbol(arg[1])])
+   return (:type, [ty])
 end  
+
+# The frontier type from the value of a `(:type, value)` argument, a vector with one name as `sftype` returns it:
+# `:cost`, `:prod` or `:production`. Anything else is an error. `fn` names the function that was called.
+function _frontier_type(value, fn::AbstractString)
+   ty = (value isa Union{AbstractVector, Tuple} && length(value) == 1) ? value[1] : value
+   ty in (:cost, :prod, :production) || throw(ArgumentError(
+        "$fn: the type of the frontier must be :prod, :production or :cost; got $(repr(ty))."))
+   return ty
+end
 
 
  
@@ -920,12 +937,10 @@ end
  
  #? ---- New DSL types and macros (SFrontiers-style) ----
 
- # Struct types for the new DSL-style sfmodel_spec().
- # Only @useData, @zvar, and @id are new macros.
- # The existing @depvar, @frontier, @idvar macros are NOT
- # redefined here to preserve backward compatibility with sfmodel_MoMTest
- # and other code that uses the old tuple-returning macros.
- # Users construct DSLArg_MLE structs directly or via the new macros.
+ # Struct types for the DSL-style sfmodel_spec(). The macros below, @depvar and @frontier
+ # among them, return these structs. sfmodel_MoMTest and the positional sfmodel_spec do not
+ # take them: they read (name, values) pairs such as (:depvar, [:y]).
+ # Users construct DSLArg_MLE structs directly or via the macros.
 
  abstract type DSLArg_MLE end
 

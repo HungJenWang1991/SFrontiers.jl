@@ -131,7 +131,8 @@ using Printf
     # extra quadrature breakpoints; the tolerance of check (a); `ref`, log f(ε) at the seven ε by quadrature of the
     # textbook densities at 45 significant digits; `measured`, the errors e(2^10), e(2^12), e(2^14) of check (b)
     # for MCI and for MSLE, measured when this test was written (rounded up to three significant digits). Each bound
-    # of check (b) is twice the measured error, and at least 1e-12.
+    # of check (b) is twice the measured error, and at least 1e-12. MCI_nll takes the default rule of the family, so
+    # the MCI errors of the Lomax cells (C3, C7) are those of :logistic_2_rule.
     cells = [
         (label = "C1", name = "normal noise, Weibull inefficiency with k = 1.5",
          noise = :Normal, ineff = :Weibull, copula = :None,
@@ -156,7 +157,7 @@ using Printf
          extra = ε -> Float64[], tol = tol_exact,
          ref = [-1.8463379423475165, -0.52454670956999609, -0.11260447615384368, -0.14306448698158879,
                 -0.27710663127726349, -0.64338541705937146, -1.7266798421147464],
-         measured = (MCI = (1.17e-3, 2.93e-4, 7.32e-5), MSLE = (1.50e-3, 3.76e-4, 9.38e-5))),
+         measured = (MCI = (1.91e-6, 1.20e-7, 7.45e-9), MSLE = (1.50e-3, 3.76e-4, 9.38e-5))),
         (label = "C4", name = "normal noise, lognormal inefficiency",
          noise = :Normal, ineff = :Lognormal, copula = :None,
          init = (ln_sigma_v_sq = ln_sv2, mu = -1.0, ln_sigma_u_sq = ln_su2),
@@ -188,7 +189,7 @@ using Printf
          extra = _refx_kink, tol = tol_laplace,
          ref = [-1.6874473772354003, -0.62084701458199878, -0.2058028438972798, -0.13914823158513446,
                 -0.31504412988851988, -0.81504412988851988, -1.6483774632218532],
-         measured = (MCI = (8.70e-4, 2.18e-4, 5.44e-5), MSLE = (1.12e-3, 2.79e-4, 6.97e-5))),
+         measured = (MCI = (8.97e-6, 1.44e-6, 1.44e-7), MSLE = (1.12e-3, 2.79e-4, 6.97e-5))),
         (label = "C8", name = "normal noise, half-normal inefficiency, Gaussian copula",
          noise = :Normal, ineff = :HalfNormal, copula = :Gaussian,
          init = (ln_sigma_v_sq = ln_sv2, ln_sigma_u_sq = ln_su2, theta_rho = [atanh(0.6 / 0.999)]),

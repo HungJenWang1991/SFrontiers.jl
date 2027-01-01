@@ -50,8 +50,11 @@ _b48_p(fam, shape, scl) = fam === :Gamma ? [0.6, -0.4, 0.5, log(shape), log(scl)
                                            [0.6, -0.4, 0.5, log(scl), log(shape), log(0.09)]
 _b48_spec(d, fam; T = Float64) = sfmodel_spec(depvar = T.(d.y), frontier = T.(d.X), zvar = T.(d.z), id = d.id,
                                              noise = :Normal, ineff = fam, type = :prod, datatype = :panel_TFE)
+# The Lomax under :logistic_1_rule, the rule under which the tolerances and the figures above were found (the
+# default rule of the Lomax is :logistic_2_rule); the Gamma under its default rule.
 _b48_isp(sp; D = 1024) = _PB48._assemble_panel_spec(sp.panel_spec,
-    SFrontiers.sfmodel_panel_method(method = :MCI, n_draws = D, chunks = 1))
+    SFrontiers.sfmodel_panel_method(method = :MCI, n_draws = D, chunks = 1,
+        transformation = sp.panel_spec.ineff === :Lomax ? :logistic_1_rule : nothing))
 _b48_ll(isp, p) = -_PB48.panel_nll(isp, p; chunks = 1)
 _b48_iv(isp, p) = _PB48.get_panel_ineff_vals(isp.model.ineff, p, isp.idx, isp.constants)
 

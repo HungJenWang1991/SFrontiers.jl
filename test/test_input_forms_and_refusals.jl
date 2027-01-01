@@ -173,6 +173,58 @@ using StatsAPI: predict
         @test _mom() !== nothing
     end
 
+    # ---- the frontier type: read by name, and an unknown type refused
+    @testset "the frontier type of sfmodel_MoMTest and of the positional sfmodel_spec" begin
+        M = SFrontiers.MLE_Backend.SFmle
+        # sftype gives one name, also where the caller has to write the type with its module path
+        @test M.sftype(M.cost) == (:type, [:cost])
+        @test M.sftype(M.production) == (:type, [:production])
+        @test M.sftype(prod) == (:type, [:prod])
+        @test_throws "either production, prod, or cost" M.sftype(:cost)
+
+        nc = 300
+        rgc = Xoshiro(20261229)
+        xc = randn(rgc, nc)
+        Xc = hcat(ones(nc), xc)
+        yc = Xc * [1.0, 0.5] .+ 0.3 .* randn(rgc, nc) .+ abs.(0.6 .* randn(rgc, nc))     # a cost frontier
+        dfc = DataFrame(y = yc, _cons = ones(nc), x1 = xc)
+        _momt(ty) = sfmodel_MoMTest(ty, (:dist, [:h]), (:depvar, [:y]), (:frontier, [:_cons, :x1]);
+                                    data = dfc, verbose = false)
+        rcost, rprod = _momt((:type, [:cost])), _momt((:type, [:prod]))
+        @test rcost.PorC == -1.0 && rprod.PorC == 1.0 && rcost.coeff != rprod.coeff
+        rc = _momt(M.sftype(M.cost))
+        @test rc.PorC == -1.0 && rc.coeff == rcost.coeff && rc.jlms == rcost.jlms
+        @test _momt(M.sftype(M.production)).coeff == _momt((:type, [:production])).coeff == rprod.coeff
+
+        # the positional sfmodel_spec: the type that the fit then reads
+        _pos(ty) = M.sfmodel_spec(ty, M.sfdist(M.half), M.depvar(yc), M.frontier(Xc), M.σᵤ²(ones(nc)),
+                                  M.σᵥ²(ones(nc)))[:type]
+        @test _pos(M.sftype(M.cost)) == _pos((:type, [:cost])) == [:cost]
+        @test _pos(M.sftype(M.production)) == [:production] && _pos((:type, [:prod])) == [:prod]
+
+        # an unknown type is refused instead of being read as a production frontier
+        for bad in (:Cost, :costs, Symbol("SFrontiers.MLE_Backend.SFmle.cost"))
+            for (f, fn) in ((_momt, "sfmodel_MoMTest"), (_pos, "sfmodel_spec"))
+                @test_throws ArgumentError("$fn: the type of the frontier must be :prod, :production or :cost; got " *
+                                           "$(repr(bad)).") f((:type, [bad]))
+            end
+            # a fit without a specification object, right after the refused call, is refused too
+            @test_throws ArgumentError("sfmodel_fit: the type of the frontier must be :prod, :production or :cost; " *
+                                       "got $(repr(bad)).") M.sfmodel_fit(show_table = false, verbose = false)
+        end
+
+        # the call in the help text of sfmodel_MoMTest runs with the names that `using SFrontiers` gives
+        help = first(only(values(Base.Docs.meta(M)[Base.Docs.Binding(M, :sfmodel_MoMTest)].docs)).text)
+        call = only(l for l in split(help, '\n') if startswith(l, "julia> res = "))
+        scratch = Module()
+        Core.eval(scratch, :(using SFrontiers))
+        Core.eval(scratch, :(df = $dfc))
+        rh = redirect_stdout(devnull) do
+            Core.eval(scratch, Meta.parse(chopprefix(call, "julia> ")))
+        end
+        @test rh.PorC == 1.0 && length(rh.jlms) == nc && rh.list isa AbstractDict
+    end
+
     # ---- a cross-sectional spec refuses what it cannot read
     @testset "a cross-sectional spec refuses what it cannot read" begin
         @test_throws "only valid for panel models" sfmodel_spec(
@@ -238,6 +290,87 @@ using StatsAPI: predict
         @test sfmodel_method(method = :MCI, transformation = :expo_rule, n_draws = 8) !== nothing
         @test sfmodel_panel_method(method = :MCI, transformation = :expo_rule, n_draws = 8) !== nothing
         @test sfmodel_method(method = :MSLE, n_draws = 8) !== nothing
+
+        # an unknown rule: refused with one text when the method is built, and at the fit for a panel method object
+        # built by hand
+        unknown = "Invalid `transformation`: logistic_3_rule. Use :expo_rule, :logistic_1_rule, or :logistic_2_rule."
+        for build in (sfmodel_method, sfmodel_panel_method)
+            @test_throws unknown build(method = :MCI, transformation = :logistic_3_rule, n_draws = 8)
+        end
+        psp = sfmodel_panel_spec(depvar = randn(250), frontier = randn(250, 2), zvar = randn(250, 1),
+                                 id = repeat(1:50, inner = 5), noise = :Normal, ineff = :HalfNormal)
+        by_hand = SFrontiers.Panel_Backend.PanelMethodSpec(:MCI, :logistic_3_rule, nothing, 8, true, false, 10, 0, false)
+        @test_throws unknown sfmodel_panel_fit(spec = psp, method = by_hand, show_table = false, verbose = false)
+    end
+
+    # ---- firm ids that are not numbers, and long whole numbers, under method = :MLE
+    @testset "firm ids that are not numbers, and long numbers, under method = :MLE" begin
+        nf, Tp = 60, 5
+        rgp = Xoshiro(20261230)
+        np = nf * Tp
+        ids = repeat(1:nf, inner = Tp)
+        # names whose alphabetical order is not the order of the rows
+        firms = repeat(["firm " * string(nf + 1 - i) for i in 1:nf], inner = Tp)
+        # whole numbers above 2^53, which Float64 rounds to one value
+        long = 910_000_000_000_000_000 .+ ids
+        @test length(unique(Float64.(long))) == 1
+        with_missing = Union{Missing, String}[firms...]
+        with_missing[2] = missing
+        with_nan = Float64.(ids)
+        with_nan[Tp] = NaN                             # the last row of the first firm
+        Xp = hcat(randn(rgp, np), randn(rgp, np))
+        zp = randn(rgp, np)
+        base = repeat(0.5 .* randn(rgp, nf), inner = Tp) .+ Xp * [0.6, -0.4] .+ 0.3 .* randn(rgp, np)
+        yp = base .- abs.(0.6 .* randn(rgp, np))                                       # panel_TFE_CSW and panel_TRE
+        yh = base .- exp.(0.5 .* zp) .* repeat(abs.(0.6 .* randn(rgp, nf)), inner = Tp)      # panel_TFE: u = h(z)·u*
+        optp = sfmodel_opt(warmstart_solver = NelderMead(), warmstart_opt = (iterations = 20,),
+                           main_solver = Newton(), main_opt = (iterations = 5,))
+        _pfit(sp) = _quiet(() -> sfmodel_fit(spec = sp, method = sfmodel_method(method = :MLE), optim_options = optp,
+                                             show_table = false, verbose = false))
+        for (dt, yd, extra) in ((:panel_TFE, yh, (zvar = zp,)), (:panel_TFE_CSW, yp, (;)), (:panel_TRE, yp, (;)))
+            sp_(id) = sfmodel_spec(; datatype = dt, depvar = yd, frontier = Xp, id = id, noise = :Normal,
+                                   ineff = :HalfNormal, extra...)
+            r0 = _pfit(sp_(ids))
+            @test all(isfinite, r0.std_err)
+            for bad in (with_missing, with_nan)
+                @test_throws "id column has missing values" sp_(bad)
+                # predict takes the ids anew (for panel_TFE only from an MCI or MSLE fit)
+                dt === :panel_TFE || @test_throws "id column has missing values" predict(
+                    r0; frontier = Xp, depvar = yd, id = bad, what = :jlms)
+            end
+            for id in (firms, Symbol.(firms), tuple.("group", ids), long)
+                r = _pfit(sp_(id))
+                for f in (:coeff, :loglikelihood, :std_err, :jlms, :bc)
+                    @test isequal(getproperty(r, f), getproperty(r0, f))
+                end
+            end
+        end
+        # the macro form, with the names in a column
+        dfp = DataFrame(firm = firms, y = yp, x1 = Xp[:, 1], x2 = Xp[:, 2])
+        rm = _pfit(sfmodel_spec(@useData(dfp), @depvar(y), @frontier(x1, x2), @id(firm); datatype = :panel_TFE_CSW,
+                                noise = :Normal, ineff = :HalfNormal))
+        @test rm.coeff == _pfit(sfmodel_spec(datatype = :panel_TFE_CSW, depvar = yp, frontier = Xp, id = ids,
+                                             noise = :Normal, ineff = :HalfNormal)).coeff
+        # predict and the starting values group the rows by the same ids
+        for id in (firms, tuple.("group", ids), long)
+            @test predict(rm; frontier = Xp, depvar = yp, id = id, what = :jlms) ==
+                  predict(rm; frontier = Xp, depvar = yp, id = ids, what = :jlms)
+            sp_(i) = sfmodel_spec(datatype = :panel_TFE_CSW, depvar = yp, frontier = Xp, id = i, noise = :Normal,
+                                  ineff = :HalfNormal)
+            @test sfmodel_init(spec = sp_(id), ln_sigma_v_sq = -1.0) == sfmodel_init(spec = sp_(ids), ln_sigma_v_sq = -1.0)
+        end
+        # ids that are numbers are used as they are when Float64 holds them exactly; a missing or NaN id is an error
+        num = SFrontiers.MLE_Backend.SFmle._numeric_ids
+        idu = Union{Missing, Int}[ids...]
+        @test num(ids) === ids && num(idu) === idu
+        @test num(["b", "b", "a", "b", "c"]) == [1, 1, 2, 1, 3]
+        @test num([2^53 + 1, 2^53 + 1, 2^53]) == [1, 1, 2]
+        @test num([2^53, 2^53 - 1]) == [2^53, 2^53 - 1]
+        @test_throws "id column has missing values" num(with_missing)
+        @test_throws "id column has missing values" num(Union{Missing, Int}[1, missing])
+        @test_throws "id column has missing values" num(with_nan)
+        # the ids of panel_TFE fits by MCI and MSLE, and of their predict
+        @test_throws "id column has missing values" SFrontiers.Panel_Backend._compute_panel_structure(with_nan)
     end
 
     # ---- warmstart_opt without a solver is refused, not discarded

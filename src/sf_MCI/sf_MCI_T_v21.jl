@@ -137,7 +137,10 @@ const TRANSFORMATION_RULES = Dict{Symbol, Tuple{Function, Function}}(
 """
     default_transformation_rule(ineff::Symbol)
 
-Get the default transformation rule for a given inefficiency distribution.
+Get the default transformation rule for a given inefficiency distribution: `:expo_rule` for the
+Exponential, Weibull, Gamma, Rayleigh and Erlang, `:logistic_1_rule` for the half-normal, truncated normal
+and lognormal, and `:logistic_2_rule` for the Lomax. `panel_TFE` fits have the same default rule for every
+family (`default_panel_transformation`).
 """
 function default_transformation_rule(ineff::Symbol)
     if ineff in (:Exponential, :Weibull, :Gamma, :Rayleigh, :Erlang2, :Erlang3, :Erlang4)
@@ -145,7 +148,7 @@ function default_transformation_rule(ineff::Symbol)
     elseif ineff in (:HalfNormal, :TruncatedNormal, :Lognormal)
         return :logistic_1_rule
     elseif ineff == :Lomax
-        return :logistic_1_rule
+        return :logistic_2_rule
     else
         return :expo_rule
     end
@@ -160,7 +163,31 @@ default_transformation_rule(::Rayleigh_MCI) = :expo_rule
 default_transformation_rule(::HalfNormal_MCI) = :logistic_1_rule
 default_transformation_rule(::TruncatedNormal_MCI) = :logistic_1_rule
 default_transformation_rule(::Lognormal_MCI) = :logistic_1_rule
-default_transformation_rule(::Lomax_MCI) = :logistic_1_rule
+default_transformation_rule(::Lomax_MCI) = :logistic_2_rule
+
+# The default transformation rule of each inefficiency family in the versions before 2.1.0. It is read only for
+# a result that holds no rule (`nothing`). From 2.1.0 on an MCI fit stores the rule it used, so such a result was
+# made by one of those versions, which stored `nothing` for a `panel_TFE` fit at the default rule, and it was
+# fitted under the default rule of those versions. This table records what those versions did: it is never edited
+# when a default rule changes (`default_transformation_rule`, `default_panel_transformation`).
+const _DEFAULT_RULES_BEFORE_V2_1 = (
+    Exponential = :expo_rule, Weibull = :expo_rule, Gamma = :expo_rule, Rayleigh = :expo_rule,
+    Erlang2 = :expo_rule, Erlang3 = :expo_rule, Erlang4 = :expo_rule,
+    HalfNormal = :logistic_1_rule, TruncatedNormal = :logistic_1_rule, Lognormal = :logistic_1_rule,
+    Lomax = :logistic_1_rule,
+)
+
+"""
+    _default_rule_before_v2_1(ineff::Symbol) -> Symbol
+
+The rule under which a version before 2.1.0 fitted an MCI model of the inefficiency family `ineff` that set no
+`transformation` (`_DEFAULT_RULES_BEFORE_V2_1`): the rule with which `predict` and `lrtest` read a result that
+holds no rule.
+"""
+function _default_rule_before_v2_1(ineff::Symbol)
+    haskey(_DEFAULT_RULES_BEFORE_V2_1, ineff) && return _DEFAULT_RULES_BEFORE_V2_1[ineff]
+    error("No default transformation rule of the versions before 2.1.0 for the inefficiency family :$ineff.")
+end
 
 """
     resolve_transformation(rule::Symbol)
@@ -330,6 +357,12 @@ get_scale_param(::Rayleigh_MCI, vals) = vals.sigma
 get_scale_param(::Gamma_MCI, vals) = vals.theta .* sqrt.(1 .+ vals.k .^ 2)
 # Mass of Erlang(M, θ) sits near M·θ — scale the expo_rule draws accordingly
 get_scale_param(::Erlang_MCI{M}, vals) where {M} = vals.theta .* M
+
+# The ratio of the near-degeneracy check (SF_CORNER_RANGES, src/sf_accuracy.jl) at the values `vals` of
+# `get_ineff_vals`, one value per observation: how far the location lies beyond the scale above, μ/σᵤ for
+# the truncated normal and exp(μ/2)/σ for the lognormal.
+_corner_ratio(::TruncatedNormal_MCI, vals) = vals.mu ./ vals.sigma_u
+_corner_ratio(::Lognormal_MCI, vals) = exp.(vals.mu ./ 2) ./ vals.sigma
 
 # ============================================================================
 # Section 1b: Log-PDF Computation (dispatch by distribution type)
@@ -964,24 +997,36 @@ end
 
 # The per-observation effective sample size of the jlms/bc importance weights,
 # ESS_i = (Σ_d w_id)² / Σ_d w_id². With Halton draws small values also occur when
-# the integrals are accurate, so the warning it triggers (below 10) flags a
-# potential numerical issue and does not establish that the fit is affected; the
-# integration check (the `integration_check` option of `sfmodel_fit`) tells
-# whether it is. Values are never altered.
-const _JLMS_ESS_WARN_MIN = 10.0
+# the integrals are accurate, so a value below 10, or one that is not finite
+# (sf_ess_low, src/sf_accuracy.jl), flags a potential numerical issue and does not
+# establish that the fit is affected; the integration check tells whether it is.
+# A fit takes the values (`ess_store`) and prints its own message after the check
+# (sf_accuracy_after_fit); `predict` and direct calls print the warning below.
+# Values are never altered. Its remedy depends on the transformation rule `rule`
+# of the computation (sf_ess_remedy): under :logistic_2_rule, and when the caller
+# does not know the rule (`nothing`), it does not suggest :logistic_2_rule. It also
+# depends on the family (`family`): for the Gamma, the Weibull and the Lomax
+# (_ess_family) it does not suggest another method.
 
-"Print the MCI warning when any observation's jlms/bc effective sample size is below 10; return the count."
-function _warn_low_ess(ess::AbstractVector, D::Integer)
-    n_low = Int(sum(ess .< _JLMS_ESS_WARN_MIN))
+# The inefficiency family that the remedy depends on, from the model type; `nothing` for the others.
+_ess_family(::MCIIneffModel) = nothing
+_ess_family(::Gamma_MCI) = :Gamma
+_ess_family(::Weibull_MCI) = :Weibull
+_ess_family(::Lomax_MCI) = :Lomax
+
+"Print the MCI warning when any observation's jlms/bc effective sample size is low; return the count."
+function _warn_low_ess(ess::AbstractVector, D::Integer; rule::Union{Symbol,Nothing} = nothing,
+                       family::Union{Symbol,Nothing} = nothing)
+    e = ess isa Array ? ess : Array(ess)
+    n_low = count(sf_ess_low, e)
     n_low == 0 && return n_low
-    n = length(ess)
+    n = length(e)
     printstyled("Warning (MCI): For $n_low of the $n observations, the simulated likelihood and the JLMS " *
                 "and BC indices are effectively computed from fewer than 10 of the $D draws (effective " *
-                "sample size below 10; smallest $(round(Float64(minimum(ess)), sigdigits = 3))). This " *
+                "sample size below 10; smallest $(round(Float64(minimum(e)), sigdigits = 3))). This " *
                 "warning flags a potential numerical issue; it does not establish that this fit is " *
                 "affected. To check this fit, use sfmodel_fit(..., integration_check = true); if the " *
-                "check reports CAUTION or FAIL, increase n_draws, try transformation = " *
-                ":logistic_2_rule, or refit with method = :MSLE or :MLE where the model allows it.\n"; color = :yellow)
+                "check reports CAUTION or FAIL, $(sf_ess_remedy(:MCI, rule; family = family)).\n"; color = :yellow)
     return n_low
 end
 
@@ -1002,7 +1047,11 @@ Given the composed error ε = v - u, where v is noise and u ≥ 0 is inefficienc
 where L(t) = f_noise(ε + sign·u) · f_u(u) · J(t) is the likelihood at draw t.
 
 # Arguments
-Same as MCI_nll_mci_T.
+Same as MCI_nll_mci_T, and `ess_store`: `nothing` (the warning on a small effective sample
+size is printed), or a `Ref` that receives the effective sample size of each observation's weights
+(a host vector) and no warning is printed; and `rule`: the transformation rule that `trans` and
+`jacob` belong to (a Symbol, or `nothing` when the caller does not know it), which the remedy of the
+warning depends on (`_warn_low_ess`).
 
 # Returns
 Named tuple with:
@@ -1014,7 +1063,9 @@ function _jlms_bc_mci_T(ε::AbstractVector{P}, draws_1D, model, c, n_obs, D,
                          sign, chunks, noise_vals, ineff_vals;
                          trans, jacob,
                          copula_vals=NamedTuple(),
-                         scaling_h=nothing) where {P<:Real}
+                         scaling_h=nothing,
+                         ess_store=nothing,
+                         rule::Union{Symbol,Nothing}=nothing) where {P<:Real}
 
     # Get scale parameter for transformation
     scale = get_scale_param(model.ineff, ineff_vals)
@@ -1074,12 +1125,14 @@ function _jlms_bc_mci_T(ε::AbstractVector{P}, draws_1D, model, c, n_obs, D,
         @. log_w_buffer = -u_buffer + z_buffer
         log_bc_num = logsumexp_rows(log_w_buffer) .- log(P(D))
 
-        # Effective-sample-size warning (skipped under AD dual numbers; no effect
-        # on returned values). ESS = exp(2·logΣw − logΣw²), logΣw = log_denom + log D.
+        # The effective sample size (skipped under AD dual numbers; no effect on the
+        # returned values): to `ess_store` as a host vector, or the warning.
+        # ESS = exp(2·logΣw − logΣw²), logΣw = log_denom + log D.
         if P <: AbstractFloat
             @. log_w_buffer = 2 * z_buffer
             ess = exp.(2 .* (log_denom .+ log(P(D))) .- logsumexp_rows(log_w_buffer))
-            _warn_low_ess(ess, D)
+            ess_store === nothing ? _warn_low_ess(ess, D; rule = rule, family = _ess_family(model.ineff)) :
+                                    (ess_store[] = _host_vec(ess))
         end
 
         return (jlms=exp.(log_jlms_num .- log_denom),
@@ -1178,7 +1231,9 @@ function _jlms_bc_mci_T(ε::AbstractVector{P}, draws_1D, model, c, n_obs, D,
                                                    logsumexp_rows(lw_buf))
             end
         end
-        ess_out === nothing || _warn_low_ess(ess_out, D)
+        ess_out === nothing ||
+            (ess_store === nothing ? _warn_low_ess(ess_out, D; rule = rule, family = _ess_family(model.ineff)) :
+                                     (ess_store[] = _host_vec(ess_out)))
 
         return (jlms=jlms_out, bc=bc_out, likelihood=likelihood_out)
     end

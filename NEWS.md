@@ -1,5 +1,39 @@
 # SFrontiers.jl release notes
 
+## Version 2.1.0
+
+Version 2.1.0 checks the accuracy of simulation-based fits automatically and adds safeguards to likelihood-ratio tests. It also changes the default MCI transformation rule for Lomax inefficiency, so the results of fits that use this default change. Apart from these fits and the cases listed under "Corrected results", estimates and test statistics are the same as in version 2.0.1.
+
+### Simulation-based estimation (`:MSLE` and `:MCI`)
+
+- **Lomax inefficiency under `:MCI`.** The default `transformation` is now `:logistic_2_rule` (it was `:logistic_1_rule`). In simulated samples, the new default was at least as accurate for every shape parameter considered, and clearly more accurate for shape parameters below 3. To reproduce an earlier fit, pass `transformation = :logistic_1_rule`.
+- **Automatic integration check.** Each fit is now examined for signs that its simulated likelihood may be inaccurate: a shape parameter in a range where simulation is less accurate, a nearly degenerate truncated-normal or lognormal distribution, or a low effective sample size. When there is such a sign, the integration check runs and its result (OK, CAUTION or FAIL) is printed. If the result is CAUTION or FAIL, a warning suggests what to try.
+- **`integration_check`** now defaults to `:when_flagged`, the behaviour just described (it was `false`). Use `true` to run the check after every fit and `false` to turn it off.
+- **`result.accuracy`** is a new field that records the outcome of these checks.
+
+### Likelihood-ratio tests
+
+- **Different samples.** `lrtest` refuses two fits that were estimated on different samples: it stops with an error when they differ in the number of observations or in the dependent variable.
+- **Simulated fits.** `lrtest` and `sf_vs_ols` print the result of the integration check of each simulated fit. They warn when it is CAUTION or FAIL, or when the check was not run.
+- **Copulas.** For the Clayton, Clayton 90° and Gumbel copulas, independence is a boundary value of the copula parameter, so the usual χ² reference does not apply. When such a copula is tested against the model without a copula, `lrtest` now warns and recommends `mixed = true`.
+- **Invalid statistics.** `lrtest` and `sf_vs_ols` warn when the test statistic is negative, and stop with an error when a log-likelihood is not finite.
+
+### Corrected results
+
+Version 2.0.1 returned the following results without an error or a warning.
+
+- **Firm identifiers.** `:MLE` panel fits could merge firms whose identifiers are whole numbers above 2^53 (16 digits). When an identifier was `NaN`, `panel_TFE_CSW` fits left the observation out and `predict` returned wrong efficiency indices. Large identifiers are now kept apart, and a `missing` or `NaN` identifier is an error in every panel model.
+- **Cost frontiers.** `sfmodel_MoMTest` and the positional form of `sfmodel_spec` could treat a cost frontier as a production frontier.
+- **Critical values.** The critical values printed by `lrtest` could not exceed 200, which is too low for tests of about 160 or more restrictions.
+
+### Other improvements
+
+- The results table of a fit with a Clayton, Clayton 90° or Gumbel copula explains how to judge and test the dependence.
+- A `panel_TFE` `:MCI` result stores the transformation rule that was used, also when it is the default. Results saved with an earlier version are read with the default rule of that version.
+- `:MLE` panel fits accept firm identifiers that are not numbers.
+- Very small p-values print with three significant digits.
+- `confint` and `coeftable` refuse a `level` outside (0, 1), and `sfmodel_panel_method` refuses an unknown `transformation`.
+
 ## Version 2.0.1
 
 Version 2.0.1 changes only the test suite. Its GPU checks now also run when the package is installed from the registry, and they are skipped, with a message, when the CUDA.jl version found is newer than 6.4. Tests whose outcome could depend on the platform's rounding, on the path an optimizer takes or on tolerances tighter than their purpose requires (one of them failed on Linux) now check what they guard without that dependence.

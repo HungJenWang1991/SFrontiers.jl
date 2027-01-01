@@ -368,7 +368,7 @@ struct _PanelInternalSpec{T<:AbstractFloat}
 
     # Method
     method::Symbol                   # :MSLE or :MCI
-    transformation::Union{Symbol,Nothing}
+    transformation::Union{Symbol,Nothing}  # the rule of an MCI fit, resolved by _assemble_panel_spec; nothing for MSLE
     GPU::Bool
 end
 
@@ -488,6 +488,8 @@ per-unit period counts T_vec, and boundary offsets (length N+1).
 function _compute_panel_structure(id::AbstractVector)
     NT = length(id)
     NT > 0 || error("id column is empty.")
+    any(x -> (x == x) !== true, id) &&     # `missing` and NaN: not equal to themselves, so they belong to no firm
+        error("id column has missing values (`missing` or `NaN`): every observation needs a firm identifier.")
 
     # Find contiguous group boundaries
     group_starts = [1]
@@ -718,7 +720,7 @@ default_panel_transformation(::TruncatedNormal_Panel)  = :logistic_1_rule
 default_panel_transformation(::Exponential_Panel)      = :expo_rule
 default_panel_transformation(::Weibull_Panel)          = :expo_rule
 default_panel_transformation(::Lognormal_Panel)        = :logistic_1_rule
-default_panel_transformation(::Lomax_Panel)            = :logistic_1_rule
+default_panel_transformation(::Lomax_Panel)            = :logistic_2_rule
 default_panel_transformation(::Rayleigh_Panel)         = :expo_rule
 default_panel_transformation(::Gamma_Panel)            = :expo_rule
 default_panel_transformation(::Erlang_Panel)           = :expo_rule
@@ -726,10 +728,15 @@ default_panel_transformation(::Erlang_Panel)           = :expo_rule
 """
     resolve_panel_transformation(rule, model) -> (trans_func, jacob_func)
 
-Resolve transformation rule to concrete functions. Uses distribution default if nothing.
+Resolve a transformation rule to its functions. `rule` is the rule of an MCI fit, a Symbol:
+`_assemble_panel_spec` resolves a method that sets no `transformation` to the default rule of the family
+(`default_panel_transformation`), and `predict` passes the rule that the result holds. `nothing` is an error.
 """
 function resolve_panel_transformation(rule::Union{Symbol,Nothing}, model::PanelModel)
-    r = isnothing(rule) ? default_panel_transformation(model.ineff) : rule
+    isnothing(rule) && error("No transformation rule for an MCI computation: the rule of the fit is resolved " *
+                             "when the model and the method are assembled (`_assemble_panel_spec`); pass " *
+                             ":expo_rule, :logistic_1_rule or :logistic_2_rule.")
+    r = rule
     if !haskey(PANEL_TRANSFORMATIONS, r)
         error("Unknown panel transformation: :$r. Valid options: $(collect(keys(PANEL_TRANSFORMATIONS)))")
     end
@@ -943,6 +950,12 @@ mypan_get_mci_scale(::Rayleigh_Panel, ineff_vals)         = ineff_vals.sigma
 mypan_get_mci_scale(::Gamma_Panel, ineff_vals)            = sqrt(1 + ineff_vals.k^2) * ineff_vals.theta
 # Mass of Erlang(M, θ) sits near M·θ — scale the expo_rule draws accordingly
 mypan_get_mci_scale(::Erlang_Panel{M}, ineff_vals) where {M} = M * ineff_vals.theta
+
+# The ratio of the near-degeneracy check (SF_CORNER_RANGES, src/sf_accuracy.jl) at the values of
+# `get_panel_ineff_vals`: how far the location of u* lies beyond the scale above, μ/σᵤ for the truncated
+# normal and exp(μ/2)/σ for the lognormal.
+_panel_corner_ratio(::TruncatedNormal_Panel, ineff_vals) = ineff_vals.mu / ineff_vals.sigma_u
+_panel_corner_ratio(::Lognormal_Panel, ineff_vals)       = exp(ineff_vals.mu / 2) / ineff_vals.sigma
 
 # --- MCI log-PDF evaluation ---
 
@@ -2478,12 +2491,13 @@ Specify the numerical estimation method for panel SF model.
 
 # Arguments
 - `method::Symbol=:MSLE`: Estimation method (`:MSLE` or `:MCI`)
-- `transformation=nothing`: MCI transformation rule. MCI only; `method = :MSLE` refuses it. Under the
-  default rule, MCI fits whose estimated shape lies in a range where that rule is unreliable (Gamma k,
-  Weibull k, Lomax α below a threshold) print a warning (unless the fit passes `shape_warning = false`)
-  and store the verdict in `result.shape_check`. Options:
-  - `:logistic_1_rule` — `u = s · t/(1-t)` (default for HalfNormal, TruncatedNormal, Lognormal, Lomax)
-  - `:logistic_2_rule` — `u = σ_u · (t/(1-t))²`
+- `transformation=nothing`: MCI transformation rule. MCI only; `method = :MSLE` refuses it. Under every
+  rule, an MCI fit whose estimated shape (Gamma k, Weibull k or Lomax α) lies below a threshold, where the
+  fit may be less accurate, prints a message that says what the user can try (unless the fit passes
+  `shape_warning = false`), and MCI fits of these families store the verdict in `result.shape_check`.
+  Options:
+  - `:logistic_1_rule` — `u = s · t/(1-t)` (default for HalfNormal, TruncatedNormal, Lognormal)
+  - `:logistic_2_rule` — `u = s · (t/(1-t))²` (default for Lomax)
   - `:expo_rule` — `u = s · (-log(1-t))` (default for Exponential, Weibull, Rayleigh, Gamma, Erlang2/3/4)
   - `nothing` — use distribution-specific default
 - `draws=nothing`: User-supplied draws in [0, 1); auto-generated Halton if `nothing`. The ROW COUNT
@@ -2539,6 +2553,12 @@ function sfmodel_panel_method(;
               "inefficiency integral, and the panel `:MSLE` likelihood has no such integral. " *
               "Remove `transformation`, or use `method=:MCI`.")
     end
+    # An unknown rule is refused here, as the MCI backend's method function does.
+    if !isnothing(transformation)
+        transformation in (:expo_rule, :logistic_1_rule, :logistic_2_rule) ||
+            error("Invalid `transformation`: $transformation. " *
+                  "Use :expo_rule, :logistic_1_rule, or :logistic_2_rule.")
+    end
 
     # Supplying `draws` means the Halton generator is not used, so there is no generation mode left
     # to choose: `multiRand` is forced false and the draws' own row count decides whether they are
@@ -2559,7 +2579,9 @@ end
         -> _PanelInternalSpec
 
 Assemble internal spec from model specification and method specification.
-Performs within-transformation (demeaning), GPU conversion, and Halton draw generation. With
+Performs within-transformation (demeaning), GPU conversion, and Halton draw generation. An MCI method
+that sets no `transformation` takes the default rule of the family here (`default_panel_transformation`),
+and the internal spec, and so the result of the fit, holds that rule. With
 `warn_repeated = false`, generated draws bring no warning when two firms receive identical draws
 (the integration check builds its draws this way).
 """
@@ -2618,6 +2640,16 @@ function _assemble_panel_spec(spec::PanelModelSpec{T}, method::PanelMethodSpec;
     Tm1_cpu = T.(spec.T_periods .- 1)
     Tm1 = method.GPU ? Main.CUDA.CuArray(Tm1_cpu) : Tm1_cpu
 
+    # 6. The rule of the fit, resolved once: an MCI method that sets no rule takes the default rule of the
+    #    family. Everything the fit computes reads it from the internal spec. MSLE has no rule (`nothing`).
+    rule = method.method === :MCI ?
+        something(method.transformation, default_panel_transformation(spec.model.ineff)) : method.transformation
+
+    # An unknown rule in a method object built by hand (`sfmodel_panel_method` refuses it when it builds one)
+    method.method !== :MCI || rule in (:expo_rule, :logistic_1_rule, :logistic_2_rule) ||
+        error("Invalid `transformation`: $rule. " *
+              "Use :expo_rule, :logistic_1_rule, or :logistic_2_rule.")
+
     return _PanelInternalSpec{T}(
         y_tilde, x_tilde, z_raw,
         spec.N, spec.T_periods, spec.T_max, spec.offsets, Tm1,
@@ -2626,7 +2658,7 @@ function _assemble_panel_spec(spec::PanelModelSpec{T}, method::PanelMethodSpec;
         spec.K, spec.L, spec.idx, spec.sign,
         method.chunks, constants,
         spec.varnames, spec.eqnames, spec.eq_indices,
-        method.method, method.transformation, method.GPU
+        method.method, rule, method.GPU
     )
 end
 
@@ -2886,9 +2918,9 @@ function _mypan_extract_result_coefs!(::Erlang_Panel, d, coef, idx)
 end
 
 """
-    sfmodel_panel_fit(; spec, method, init=nothing, optim_options=nothing,
-                       jlms_bc_index=true, integration_check=false, show_table=true,
-                       shape_warning=true, verbose=true)
+    sfmodel_panel_fit(; spec, method=sfmodel_panel_method(), init=nothing, optim_options=nothing,
+                       jlms_bc_index=true, marginal=true, integration_check=:when_flagged,
+                       show_table=true, shape_warning=true, verbose=true)
 
 Estimate the Wang and Ho (2010) panel stochastic frontier model.
 
@@ -2901,17 +2933,25 @@ Estimate the Wang and Ho (2010) panel stochastic frontier model.
   and `iterations = 0` in the main stage) is not checked.
 - `optim_options=nothing`: Optimization options from `sfmodel_panel_opt()`
 - `jlms_bc_index::Bool=true`: Compute JLMS and BC efficiency indices
-- `integration_check=false`: Run the integration check after the fit: at the estimate, the simulated
-  log-likelihood is evaluated again with four times the draws, and the one-step shift −V·(g_4S − g_S)
-  is reported in standard errors; each part reads OK, CAUTION or FAIL and the result is stored in
-  `result.integration_check`, separately from `converged` and `redflag`. `true` uses the default
-  thresholds (0.1 and 1 for the change in the log-likelihood, 0.1 and 0.5 standard errors for the
-  shift); a NamedTuple with any of `ll_caution`, `ll_fail`, `shift_caution`, `shift_fail` changes
-  them. The thresholds are heuristics.
+- `marginal::Bool=true`: Compute the observation-level marginal effects of the inefficiency
+  determinants on E(u), stored in `marginal` (their sample means in `marginal_mean`). For a
+  Lomax fit they are NaN where α ≤ 1, where E(u) does not exist, with a warning (unless
+  `shape_warning = false`).
+- `integration_check=:when_flagged`: The integration check after the fit: at the estimate, the
+  simulated log-likelihood is evaluated again with four times the draws, and the one-step shift
+  −V·(g_4S − g_S) is reported in standard errors; each part reads OK, CAUTION or FAIL and the result is
+  stored in `result.integration_check`, separately from `converged` and `redflag`. `:when_flagged`, the
+  default, runs it only when the fit is flagged, that is, when the estimate shows one of the warning
+  signs recorded in `accuracy` (a shape parameter in a range where the simulation may be less accurate, or a
+  nearly degenerate truncated normal or lognormal); `true` runs it after every fit; `false` does not run it.
+  `true` and `:when_flagged` use the default thresholds (0.1 and 1 for the change in the log-likelihood, 0.1
+  and 0.5 standard errors for the shift); a NamedTuple with any of `ll_caution`, `ll_fail`, `shift_caution`,
+  `shift_fail` runs it after every fit with those thresholds. The thresholds are heuristics.
 - `show_table::Bool=true`: Print formatted estimation table
-- `shape_warning::Bool=true`: Print the warning of the shape-range check and the warning that a Lomax
-  fit's marginal effects are undefined where α ≤ 1; `false` prints neither (`shape_check` is stored
-  either way)
+- `shape_warning::Bool=true`: Print the messages of the shape-range and near-degeneracy checks (see `accuracy`),
+  the warning of an integration check that reads CAUTION or FAIL when no detector flagged the fit, and
+  the warning that a Lomax fit's marginal effects are undefined where α ≤ 1; `false` prints none of them
+  (`shape_check` and `accuracy` are stored either way)
 - `verbose::Bool=true`: Print progress information
 
 # Returns
@@ -2923,7 +2963,7 @@ ended beyond its numerical bound is reported at the bound; see `bound_check`), `
 Bounds in the manual), and more. All results also accessible via `result.list`.
 
 `integration_check` is the result of the integration check (the option `integration_check`), or
-`nothing` when the check is off: a NamedTuple with `status` (`:OK`, `:CAUTION`, `:FAIL`,
+`nothing` when it did not run: a NamedTuple with `status` (`:OK`, `:CAUTION`, `:FAIL`,
 `:not_available` or `:error`), `reason`, `n_draws` and `n_draws_check` (the fit's draws and
 four times as many), `loglik`, `loglik_check`, `delta_loglik`, `delta_loglik_per_obs`,
 `ll_verdict`, `shift_available`, `shift_note`, `shift`, `shift_se`, `max_shift_se`,
@@ -2933,10 +2973,22 @@ errors, the parameter it belongs to, its estimate and its value after the shift)
 
 `shape_check` is the verdict of the shape-range check, or `nothing` for the models that it does not
 cover: a NamedTuple with `method`, `family`, `parameter`, `rule`, `threshold`, `in_range`, `n_below`,
-`n` (1: one shape per model), `share` and `min_value`. MCI Gamma, Weibull and Lomax fits under the
-default transformation rule, and MSLE Lomax fits, print a warning when the estimated shape lies below
-`threshold` (`in_range` is then `true`), unless the fit passes `shape_warning = false`. It is separate
-from `converged`, `redflag` and `integration_check`.
+`n` (1: one shape per model), `share` and `min_value`. MCI Gamma, Weibull and Lomax fits, under any
+transformation rule (stored in `rule`), and MSLE Weibull and Lomax fits (`rule` is `nothing`) print a message after
+the fit when the estimated shape lies below `threshold` (`in_range` is then `true`; see `accuracy`),
+unless the fit passes `shape_warning = false`. It is separate from `converged`, `redflag` and
+`integration_check`.
+
+`accuracy` is the verdict on the accuracy of the simulated log-likelihood, a NamedTuple `(status, flagged,
+detectors, reason)`. `status` is the verdict of the integration check (`:ok`, `:caution` or `:fail`), or
+`:unverified` when the check did not run, is not available or ended in an error, with the reason in `reason`
+("" otherwise). `detectors` holds `shape` (that of `shape_check`), `degenerate` (the near-degeneracy check: for MCI fits with
+truncated-normal or lognormal inefficiency, under any transformation rule, the ratio μ/σᵤ or exp(μ/2)/σ of u*
+against c·√S: a NamedTuple with `method`, `family`, `ratio`, `rule`, `c`, `n_draws`, `threshold`,
+`in_range`, `n_above`, `n`, `share` and `max_value`; otherwise `nothing`) and `ess` (`nothing`: panel fits
+have no effective-sample-size diagnostic). `flagged` tells whether a detector flagged the fit; each detector
+that flags the fit prints a message that states the check's verdict and says what the user can try, also when
+the check reads OK. It is separate from `converged` and `redflag`.
 """
 function sfmodel_panel_fit(;
     spec::PanelModelSpec,
@@ -2945,13 +2997,13 @@ function sfmodel_panel_fit(;
     optim_options=nothing,
     jlms_bc_index::Bool=true,
     marginal::Bool=true,
-    integration_check=false,
+    integration_check=:when_flagged,
     show_table::Bool=true,
     shape_warning::Bool=true,
     verbose::Bool=true)
 
-    # The thresholds of the integration check after the fit, or `nothing` when it is off; an invalid
-    # value is an error before anything is computed.
+    # The thresholds of the integration check after the fit, or `nothing` with `integration_check = false`;
+    # an invalid value is an error before anything is computed.
     _ic_settings = sf_integration_settings(integration_check)
 
     # 1. Assemble internal spec (demean, generate draws, GPU convert)
@@ -3166,34 +3218,42 @@ function sfmodel_panel_fit(;
 
     stddev = _stderr_from_vcov(var_cov_matrix)  # non-PD vcov ⇒ NaN SEs (no DomainError); keeps stderror(r) NaN-consistent with sqrt.(diag(vcov(r))).
 
-    # 9a. Shape-range check: under the default MCI transformation rule (an `ispec.transformation` of
-    #     `nothing` stands for it), and for MSLE Lomax fits, a warning when the estimated shape lies where
-    #     the simulated likelihood is unreliable (SF_SHAPE_RANGES, src/sf_accuracy.jl); the verdict is
-    #     stored and no number changes.
-    _sc_rule = ispec.method === :MCI ?
-        something(ispec.transformation, default_panel_transformation(ispec.model.ineff)) : nothing
+    # 9a. Accuracy, at the estimate (src/sf_accuracy.jl), whatever `jlms_bc_index`, `show_table`, `verbose` and
+    #     `shape_warning` are. The detectors: the shape-range check (SF_SHAPE_RANGES: MCI Gamma, Weibull and
+    #     Lomax fits, and MSLE Weibull and Lomax fits) and the near-degeneracy check (SF_CORNER_RANGES: MCI with truncated-normal or
+    #     lognormal inefficiency, the ratio of u*), both under every MCI transformation rule
+    #     (`ispec.transformation` is the rule of the fit, resolved at assembly, which their verdicts store and
+    #     their messages name); panel fits have no effective-sample-size diagnostic. Then the
+    #     integration check when it is due (by default only when a detector flags the fit; always with
+    #     `integration_check = true`): the simulated log-likelihood again with four times the draws, those of
+    #     a fit with `n_draws = 4S` and the same settings, in min(firms, 4 × `chunks`) groups of firms, and the
+    #     one-step shift that they imply, in standard errors; the 4S draws are built without the warning about
+    #     identical draws, which would name the check's number of draws rather than the fit's. Each detector
+    #     that flags the fit prints a message that states the check's verdict. The verdicts are stored in
+    #     `shape_check`, `integration_check` and `accuracy`; no number of the fit changes.
+    _S = ndims(ispec.draws) == 1 ? length(ispec.draws) : size(ispec.draws, 2)
+    _sc_rule = ispec.method === :MCI ? ispec.transformation : nothing
+    _rule0 = ispec.method === :MCI ? default_panel_transformation(ispec.model.ineff) : nothing
     _sc_entry = sf_shape_entry(ispec.method, ispec.ineff, _sc_rule)
-    _sc = _sc_entry === nothing ? nothing :
-        sf_shape_check(_sc_entry, getproperty(get_panel_ineff_vals(ispec.model.ineff, _coevec, ispec.idx,
-                                                                   ispec.constants), _sc_entry.parameter);
-                       shape_warning = shape_warning)
-
-    # 9b. Integration check (optional): at the estimate, the simulated log-likelihood again with four times
-    #     the draws, and the one-step shift that they imply, in standard errors (src/sf_accuracy.jl). The
-    #     4S draws are those of a fit with `n_draws = 4S` and the same settings, in min(firms, 4 × `chunks`)
-    #     groups of firms. The 4S draws are built without the warning about identical draws, which would
-    #     name the check's number of draws rather than the fit's.
-    _ic = _ic_settings === nothing ? nothing :
-        sf_run_integration_check(_ic_settings;
-            S = ndims(ispec.draws) == 1 ? length(ispec.draws) : size(ispec.draws, 2),
-            n_obs = sum(ispec.T_periods), ll = -_fmin, theta = _coevec, nll_S = _lik,
+    _cn_entry = sf_corner_entry(ispec.method, ispec.ineff, _sc_rule)
+    _pvals = (_sc_entry === nothing && _cn_entry === nothing) ? nothing :
+        get_panel_ineff_vals(ispec.model.ineff, _coevec, ispec.idx, ispec.constants)
+    _det_shape = _sc_entry === nothing ? nothing :
+        sf_shape_detector(_sc_entry, getproperty(_pvals, _sc_entry.parameter); default_rule = _rule0)
+    _sc = _det_shape === nothing ? nothing : _det_shape.verdict
+    _det_corner = _cn_entry === nothing ? nothing :
+        sf_corner_detector(_cn_entry, _panel_corner_ratio(ispec.model.ineff, _pvals), _S; default_rule = _rule0)
+    _ic, _acc = sf_accuracy_after_fit(integration_check, ispec.method, (_det_shape, _det_corner, nothing);
+        shape_warning = shape_warning,
+        run_check = () -> sf_run_integration_check(_ic_settings;
+            S = _S, n_obs = sum(ispec.T_periods), ll = -_fmin, theta = _coevec, nll_S = _lik,
             build_nll_4S = () -> begin
                 isp4 = _assemble_panel_spec(spec, _with_draws(method, 4 * method.n_draws, min(ispec.N, 4 * method.chunks));
                                             warn_repeated = false)
                 p -> panel_nll(isp4, p; chunks = isp4.chunks)
             end,
             V = var_cov_matrix, se = stddev, hessian_flag = vcov_result.hessian_flag,
-            names = ispec.varnames, unavailable = sf_integration_unavailable(method, ispec.N))
+            names = ispec.varnames, unavailable = sf_integration_unavailable(method, ispec.N)))
 
     # The reported coefficients from here on: a coefficient beyond its bound at the bound. The Hessian, the
     # standard errors and the checks above are those at the optimizer's point.
@@ -3277,6 +3337,7 @@ function sfmodel_panel_fit(;
     _dicRES[:n_firms] = spec.N
     _dicRES[:T_periods] = spec.T_periods
     _dicRES[:n_observations] = NT
+    _dicRES[:depvar_fingerprint] = sf_depvar_fingerprint(spec.depvar)   # stacked as supplied, not demeaned
     _dicRES[:loglikelihood] = -_fmin          # at the reported coefficients
     _dicRES[:table] = table_result !== nothing ? table_result.table : nothing
     _dicRES[:coeff] = _coevec
@@ -3305,8 +3366,9 @@ function sfmodel_panel_fit(;
     _dicRES[:redflag] = redflag
     _dicRES[:hessian_flag] = vcov_result.hessian_flag   # the Hessian part of redflag
     _dicRES[:bound_check] = bc                # each parameter at or beyond its numerical bound
-    _dicRES[:integration_check] = _ic         # nothing when the option is off
-    _dicRES[:shape_check] = _sc               # nothing for the families and rules SF_SHAPE_RANGES does not cover
+    _dicRES[:integration_check] = _ic         # nothing when the check did not run
+    _dicRES[:shape_check] = _sc               # nothing for the families SF_SHAPE_RANGES does not cover
+    _dicRES[:accuracy] = _acc                 # the verdict of the check and of the detectors
     _dicRES[:______________________] = "___________________"
     _dicRES[:GPU] = method.GPU
     # the draws actually used (ispec.draws): a 1-D `draws` with multiRand=true is replaced by
@@ -3322,7 +3384,7 @@ function sfmodel_panel_fit(;
     _dicRES[:estimation_method] = method.method
     _dicRES[:user_draws_supplied] = method.draws !== nothing
     _dicRES[:firm_ids] = spec.firm_ids
-    _dicRES[:transformation] = method.transformation
+    _dicRES[:transformation] = ispec.transformation   # the rule of an MCI fit, a Symbol; nothing for MSLE
 
     # Individual coefficient vectors (distribution-specific)
     idx = spec.idx
@@ -3338,6 +3400,7 @@ function sfmodel_panel_fit(;
         n_firms = _dicRES[:n_firms],
         T_periods = _dicRES[:T_periods],
         n_observations = _dicRES[:n_observations],
+        depvar_fingerprint = _dicRES[:depvar_fingerprint],
         loglikelihood = _dicRES[:loglikelihood],
         table = _dicRES[:table],
         coeff = _dicRES[:coeff],
@@ -3365,6 +3428,7 @@ function sfmodel_panel_fit(;
         bound_check = _dicRES[:bound_check],
         integration_check = _dicRES[:integration_check],
         shape_check = _dicRES[:shape_check],
+        accuracy = _dicRES[:accuracy],
         GPU = _dicRES[:GPU],
         n_draws = _dicRES[:n_draws],
         multiRand = _dicRES[:multiRand],

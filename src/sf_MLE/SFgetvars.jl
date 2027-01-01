@@ -18,11 +18,14 @@ function get_rowIDT(ivar)
     #     [4, 5]        2
     #     [6, 7, 8, 9]  4
 
+    any(x -> (x == x) !== true, ivar) &&     # `missing` and NaN: not equal to themselves, so they belong to no firm
+        error("id column has missing values (`missing` or `NaN`): every observation needs a firm identifier.")
+
     N  = length(unique(ivar)) # N=number of panels
     id = Array{Any}(undef,N,2)
     id[:,1] = unique(ivar)    # list of id with no repetition
     @inbounds for i = 1:N
-        @views id[i,2]= sum(ivar.== id[i,1])    # number of periods for the panel
+        @views id[i,2]= sum(ivar.== Ref(id[i,1]))    # number of periods for the panel; Ref: an id may be a tuple
     end
     @views Tᵢ = id[:,2]
 

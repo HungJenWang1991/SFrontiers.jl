@@ -79,10 +79,12 @@ StatsAPI.bic(r::SFResult) =
     confint(r::SFResult; level=0.95)
 
 Return an `n × 2` matrix of Wald confidence intervals for the parameter
-vector at the requested `level`. Uses the normal approximation
-`coef ± z * stderror`.
+vector at the confidence level `level`, which must lie between 0 and 1. Uses
+the normal approximation `coef ± z * stderror`.
 """
 function StatsAPI.confint(r::SFResult; level::Real = 0.95)
+    0 < level < 1 || throw(ArgumentError("confint: `level` is the confidence level and must lie between 0 " *
+                                         "and 1 (for example 0.95); got $level."))
     α = 1 - level
     z = _normal_quantile(1 - α / 2)
     β  = StatsAPI.coef(r)

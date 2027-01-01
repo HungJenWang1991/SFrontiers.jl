@@ -120,7 +120,7 @@ To address the traditional drawbacks of simulation-based estimation, the package
 
 * **Julia,** a free and open-source programming language. SFrontiers.jl requires Julia 1.10 or later, for CPU and GPU execution alike; a recent stable release is recommended. ([julialang.org](https://julialang.org/))
 * **Optim.jl,** the optimization package that SFrontiers.jl uses for maximum likelihood estimation. Version 1 or above is supported; the package is developed against version 2. Load it with `using Optim` whenever you name a solver such as `NelderMead()` or `Newton()` in `sfmodel_opt()`, because SFrontiers does not re-export Optim's solvers. Every example in this manual does so.
-* **NVIDIA driver and CUDA.jl (optional).** Besides the GPU itself, GPU execution requires a compatible NVIDIA driver on the machine and CUDA.jl in Julia. CPU-only execution needs neither. ([cuda.juliagpu.org](https://cuda.juliagpu.org/stable/installation/overview/))
+* **NVIDIA driver and CUDA.jl (optional).** Besides the GPU itself, GPU execution requires a compatible NVIDIA driver on the machine and CUDA.jl in Julia. CPU-only execution needs neither. SFrontiers works with CUDA.jl 6.4 or earlier: CUDA.jl 6.5 fails to compile the GPU sums that MCI and MSLE fits use for their derivatives. The package declares this bound, so the package manager installs CUDA.jl 6.4 when CUDA.jl and SFrontiers are in the same environment. ([cuda.juliagpu.org](https://cuda.juliagpu.org/stable/installation/overview/))
 
 
 
@@ -433,7 +433,7 @@ An effective strategy for challenging problems is a two-stage approach: a gradie
 ```julia
 myopt = sfmodel_opt(
     warmstart_solver = NelderMead(),
-    warmstart_opt    = (iterations = 200, g_abstol = 1e-5),
+    warmstart_opt    = (iterations = 300, g_abstol = 1e-5),
     main_solver      = Newton(),
     main_opt         = (iterations = 100, g_abstol = 1e-8)
 )
@@ -483,7 +483,7 @@ Number of Z columns (L): 4
 Number of draws: 8192
 Frontier type: production
 GPU computing: true
-Number of iterations: 20
+Number of iterations: 12
 Converged: true
 Log-likelihood: -82.02507
 
@@ -576,12 +576,12 @@ julia> sf_vs_ols(result_hn)
 Likelihood-ratio test (mixed χ̄² reference distribution)
   LR statistic   : 23.207785
   degrees of freedom: 1
-  p-value        : 1.0e-6
+  p-value        : 7.27e-7
   log-lik (R, U) : (-104.9699, -93.366)
   critical values: 10% = 1.6424, 5% = 2.7055, 2.5% = 3.8415, 1% = 5.4119
 ```
 
-The printed p-value is rounded to six decimal places; `sf_vs_ols(result_hn).pvalue` returns the underlying value, $7.27 \times 10^{-7}$. The LR statistic, 23.21, is far above the 1% critical value 5.41, so the data reject OLS in favor of the homoscedastic normal–half-normal model. This is at most supporting evidence of inefficiency: it does not test this section's truncated-normal model, nor whether either model is correctly specified.
+A p-value below $10^{-4}$ is printed with three significant digits, any other with six decimal places; `sf_vs_ols(result_hn).pvalue` returns the unrounded value. The LR statistic, 23.21, is far above the 1% critical value 5.41, so the data reject OLS in favor of the homoscedastic normal–half-normal model. This is at most supporting evidence of inefficiency: it does not test this section's truncated-normal model, nor whether either model is correctly specified. Fitted with `method = :MSLE` or `:MCI`, the same model has a simulated log-likelihood: the printed result then has a `simulation` line that ends with the verdict of the fit's integration check, and `sf_vs_ols` warns that the simulation error of the fit enters the statistic in full (see [Section 7.5](#sec6-hypothesis-testing)).
 
 See [Section 7.5 'Hypothesis Testing'](#sec6-hypothesis-testing) for the full reference (`sf_vs_ols`, the general `lrtest`, and the `LRTestResult` struct).
 
@@ -782,11 +782,11 @@ Each specification is self-contained. You can build several and fit them in any 
 | `zvar`       | Matrix                   | Covariate matrix for the inefficiency parameters. <br>**Cross-sectional:** $N\times L$. For heteroscedastic parameters, the **first** column must be ones whenever any parameter of the distribution stays homoscedastic, because that parameter's intercept is read from it. With `hetero=:scaling`, `zvar` holds the $\mathbf{z}_i$ of the scaling function $h(\mathbf{z}_i)=\exp(\mathbf{z}_i'\boldsymbol{\delta})$; *do NOT include a constant column* (for identification).<br>**Panel:** `:panel_TFE` only, for the scaling function $h(z)=\exp(z'\delta)$, $NT \times L$; *do NOT include a constant column*.<br>`zvar` is **refused** where no equation uses it: in `:panel_TFE_CSW` and `:panel_TRE`, and in a cross-sectional spec with neither `hetero` nor `:scaling`. | No       |
 | `copula`     | Symbol                   | *Cross-sectional only.* Copula for the dependence between $v$ and $u$: `:None` (default), `:Gaussian`, `:Clayton`, `:Clayton90`, `:Gumbel`. | No       |
 | `hetero`     | Vector{Symbol} or Symbol | Parameters of the distribution to make heteroscedastic (e.g., `[:mu, :sigma_u_sq]`), **or** `:scaling` for the scaling property model. Cross-sectional models; among panel models only `:panel_TFE` accepts it, and only as `:scaling`, its default (see the panel notes below). See the Hetero Options column in [Section 8](#supported-models) and [Section 9.4](#scaling-property-model-cross-sectional). | No       |
-| `id`         | Vector                   | *Panel only, and required there.* Unit identifier. Rows must be grouped by unit (each firm's rows contiguous). For a balanced panel: `id = repeat(1:N, inner=T)`. In the DSL form, use `@id(...)`. A cross-sectional model refuses `id` in either form. | No       |
+| `id`         | Vector                   | *Panel only, and required there.* Unit identifier: numbers, strings, symbols or dates, without missing values. Rows must be grouped by unit (each firm's rows contiguous). For a balanced panel: `id = repeat(1:N, inner=T)`. In the DSL form, use `@id(...)`. A cross-sectional model refuses `id` in either form. | No       |
 | `varnames`   | Vector{String}           | Variable names for the output tables. If `nothing` (default), names are generated: on the cross-sectional simulation backends, `x1, x2, ...` for every row, inefficiency and noise rows included; for `:panel_TFE` under `:MCI` and `:MSLE`, `x1, ...` for the frontier, `z1, ...` for the scaling function and fixed names such as `ln_σᵤ²` for the rest; under `:MLE`, `frontier_var1, ...` for the frontier, `_cons` for each homoscedastic equation and names such as `μ_var1` or `σᵤ²_var1` for a heteroscedastic one. Supply your own for tables in a paper. Keyword form only; the DSL form has no `varnames` argument. | No       |
-| `eqnames`    | Vector{String}           | Equation block names (e.g., `["frontier", "mu", "ln_sigma_u_sq"]`). If `nothing` (default), names are generated from `ineff`. Used by every method and in both call forms. | No       |
+| `eqnames`    | Vector{String}           | Equation block names (e.g., `["frontier", "mu", "ln_sigma_u_sq"]`). If `nothing` (default), names are generated from `ineff`. The tables of MCI and MSLE fits print these names. `:MLE` fits ignore them and print their own. | No       |
 | `T_periods`  | Int                      | **Removed.** Panel structure comes from `id` alone; for a balanced panel use `id = repeat(1:N, inner=T)`. Passing `T_periods` raises an error naming this replacement, for every `datatype` and in both call forms. | No       |
-| `eq_indices` | Vector{Int}              | Equation boundary indices. If `nothing` (default), generated from the model structure. Like `eqnames`, used by every method and in both call forms. | No       |
+| `eq_indices` | Vector{Int}              | Equation boundary indices. If `nothing` (default), generated from the model structure. Like `eqnames`, not used by `:MLE` fits. | No       |
 
 ---
 
@@ -960,7 +960,7 @@ spec = sfmodel_spec(
 | Argument                 | Type           | Description                                                                                                                                                                                                                                                                           | Required |
 | ------------------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
 | `method`                 | Symbol         | Estimation method: `:MSLE` (Maximum Simulated Likelihood Estimation), `:MCI` (Monte Carlo Integration) or `:MLE` (analytic Maximum Likelihood Estimation, for a subset of models). `:MLE` uses none of the simulation arguments below and refuses them: `transformation`, `draws`, `n_draws`, `distinct_Halton_length`, `GPU = true`, and any nondefault `multiRand`, `chunks` or `recycling` raise an error naming the argument. | Yes      |
-| `transformation`         | Symbol/Nothing | **MCI only.** Rule that maps uniform draws to inefficiency values: `:expo_rule`, `:logistic_1_rule`, `:logistic_2_rule`, or `nothing` for the distribution's default rule (see Transformation Rules below). `method=:MSLE` refuses it, as does `sfmodel_panel_method`. Under the default rule, MCI fits of the Gamma with $k$ below 0.6, the Weibull with $k$ below 1 and the Lomax with $\alpha$ below 3 print a warning; see [Shape ranges where MCI is unreliable](#shape-ranges-where-mci-is-unreliable). | No       |
+| `transformation`         | Symbol/Nothing | **MCI only.** Rule that maps uniform draws to inefficiency values: `:expo_rule`, `:logistic_1_rule`, `:logistic_2_rule`, or `nothing` for the distribution's default rule (see Transformation Rules below). `method=:MSLE` refuses it, as does `sfmodel_panel_method`. Under every rule, MCI fits of the Gamma with $k$ below 0.6, of the Weibull with $k$ below 1 and of the Lomax with $\alpha$ below 3, and nearly degenerate truncated-normal and lognormal fits, print a message that says what you can try; see [Shape ranges where MCI may be less accurate](#shape-ranges-where-mci-is-unreliable). | No       |
 | `n_draws`                | Int            | Number of Halton draws per observation (per firm in panel models), $D$. Default: 4096 ($2^{12}$) for MCI and MSLE, cross-sectional and panel. Use powers of two (see [Observation-Specific Halton Draws](#observation-specific-halton-draws-multirand)). Ignored when `draws` is supplied, since $D$ is then taken from the supplied array. | No       |
 | `draws`                  | Matrix or Vector | User-supplied uniform draws in $[0, 1)$, with a floating-point element type (`Float64`, `Float32`, …); an integer or rational array is refused with a `TypeError`. A length-$D$ vector, a $1 \times D$ row matrix or a $D \times 1$ column matrix is one sequence shared by every observation; an $N \times D$ matrix gives one row of draws per observation (per **firm** in panel models). Any other row count is an error. Supplying `draws` sets `multiRand=false` and makes `n_draws` irrelevant. If `nothing` (default), Halton draws are generated. See [Custom Draw Sequences](#custom-draw-sequences). | No       |
 | `multiRand`              | Bool           | Applies only to generated draws (no `draws` supplied). `true` (default) gives each observation (each firm in panel models) its own $D$ consecutive points of one base-2 Halton sequence of $N \times D$ points, so no point is used twice unless `recycling` (or the deprecated `distinct_Halton_length`) is given. `false` gives every observation the same first $D$ points. Supplying `draws` sets it to `false`. See [Observation-Specific Halton Draws](#observation-specific-halton-draws-multirand). | No       |
@@ -993,8 +993,8 @@ The available rules are:
 | Rule               | Formula                   | Jacobian      | Default for                                   |
 | ------------------ | ------------------------- | ------------- | --------------------------------------------- |
 | `:expo_rule`       | $u = s \cdot (-\ln(1-t))$ | $s/(1-t)$     | Exponential, Weibull, Gamma, Rayleigh, Erlang |
-| `:logistic_1_rule` | $u = s \cdot t/(1-t)$     | $s/(1-t)^2$   | half-normal, truncated-normal, Lognormal, Lomax |
-| `:logistic_2_rule` | $u = s \cdot (t/(1-t))^2$ | $2st/(1-t)^3$ | --                                            |
+| `:logistic_1_rule` | $u = s \cdot t/(1-t)$     | $s/(1-t)^2$   | half-normal, truncated-normal, Lognormal      |
+| `:logistic_2_rule` | $u = s \cdot (t/(1-t))^2$ | $2st/(1-t)^3$ | Lomax                                         |
 
 Here $s$ is a scale parameter that the package derives from the inefficiency distribution. With heteroscedasticity, $s$ is observation-specific ($s_i$). The scale parameters are:
 
@@ -1322,9 +1322,9 @@ Hint: For single-element options, use a trailing comma:
 | `optim_options` | --            | Optimization options from `sfmodel_opt()`. If `nothing`, every method uses the same default: `NelderMead()` for 200 iterations (`g_abstol = 1e-3`), then `Newton()` for 200 iterations (`g_abstol = 1e-7`). | No       |
 | `jlms_bc_index` | Bool          | Compute JLMS and BC efficiency indices (default: `true`).                                                         | No       |
 | `marginal`      | Bool          | Compute marginal effects of $Z$ on E(u) (default: `true`).                                                        | No       |
-| `integration_check` | Bool or NamedTuple | Run the [integration check](#integration-check) after an MCI or MSLE fit, cross-sectional or `panel_TFE`: it compares the log-likelihood with four times the draws and estimates the implied parameter shift, each read as OK, CAUTION or FAIL. `true` uses the default thresholds; a NamedTuple with any of `ll_caution` (0.1), `ll_fail` (1.0), `shift_caution` (0.1) and `shift_fail` (0.5) changes them. Ignored by `method = :MLE`. Default `false`. | No       |
+| `integration_check` | Bool, Symbol or NamedTuple | The [integration check](#integration-check) after an MCI or MSLE fit, cross-sectional or `panel_TFE`: it compares the log-likelihood with four times the draws and estimates the implied parameter shift, each read as OK, CAUTION or FAIL. `:when_flagged` (the default) runs it only when the fit is flagged (see [Integration check](#integration-check)); `true` runs it after every fit; `false` does not run it. `true` and `:when_flagged` use the default thresholds; a NamedTuple with any of `ll_caution` (0.1), `ll_fail` (1.0), `shift_caution` (0.1) and `shift_fail` (0.5) runs it after every fit with those thresholds. Ignored by `method = :MLE`. Default `:when_flagged`. | No       |
 | `show_table`    | Bool          | Print formatted estimation table (default: `true`).                                                               | No       |
-| `shape_warning` | Bool          | Print the shape-range warning, and the warning that a Lomax fit's marginal effects are undefined where $\alpha \le 1$ (default: `true`). `false` prints neither; `result.shape_check` is stored either way. Ignored by `method = :MLE`. See [Shape ranges where MCI is unreliable](#shape-ranges-where-mci-is-unreliable). | No       |
+| `shape_warning` | Bool          | `true` (default): print the messages about the accuracy of the fit. `false`: turn off these four: (1) the message about a shape parameter in a range where the simulation may be less accurate; (2) the message about a nearly degenerate truncated normal or lognormal; (3) the warning that the integration check reads CAUTION or FAIL although the fit was not flagged; (4) the warning that the marginal effects of a Lomax fit are undefined where $\alpha \le 1$. The warning about a low effective sample size cannot be turned off. `result.shape_check` and `result.accuracy` are stored with either setting. Ignored by `method = :MLE`. See [Detectors and `result.accuracy`](#accuracy-verdict). | No       |
 | `verbose`       | Bool          | Print detailed progress information (default: `true`).                                                            | No       |
 
 `sfmodel_panel_fit()` takes `integration_check` and `shape_warning` as well.
@@ -1363,8 +1363,9 @@ dictionary of everything, or `propertynames(result)` for the field names.
 | `redflag`            | Int  | Warning flag: 0 = OK, 1 = convergence problems or a boundary solution, 2 = non-positive var-cov diagonal (SEs are `NaN`); see [Convergence Warnings](#convergence-warnings). For Laplace-noise fits the Hessian part classifies the outer product of gradients (OPG) |
 | `hessian_flag`       | Int  | The Hessian part of `redflag`, before the boundary rule: 0 = positive definite and reliably invertible; 1 = could not be computed, not reliably invertible, or not positive definite; 2 = non-positive var-cov diagonal. For Laplace-noise fits it classifies the OPG |
 | `bound_check`        | Vector | One entry per parameter and side at or beyond its numerical bound, empty when there is none: `parameter`, `label`, `coefficient`, `side`, `bound`, `scalar`, `n_at`, `n`, `share`, `moved`, `coef_before`; see [Parameter Bounds](#parameter-bounds) |
-| `integration_check` | NamedTuple or `nothing` | Result of the optional integration check (MCI and MSLE fits; `nothing` when the option is off); see [Integration check](#integration-check) |
-| `shape_check` | NamedTuple or `nothing` | Shape-range verdict of Gamma, Weibull and Lomax MCI fits under the default rule and of Lomax MSLE fits; `nothing` for other families and for MCI fits under another rule. `:MLE` results have no such field. See [Shape ranges where MCI is unreliable](#shape-ranges-where-mci-is-unreliable) |
+| `integration_check` | NamedTuple or `nothing` | Result of the integration check (MCI and MSLE fits; `nothing` when it did not run); see [Integration check](#integration-check) |
+| `shape_check` | NamedTuple or `nothing` | Shape-range verdict of Gamma, Weibull and Lomax MCI fits, under any transformation rule, and of Weibull and Lomax MSLE fits; `nothing` for other families. `:MLE` results have no such field. See [Shape ranges where MCI may be less accurate](#shape-ranges-where-mci-is-unreliable) |
+| `accuracy` | NamedTuple | How accurate the simulated likelihood is. Its fields are `status` (the verdict of the integration check), `reason` (why there is no verdict), `flagged` (whether a detector flagged the fit) and `detectors` (what each detector found). See [Detectors and `result.accuracy`](#accuracy-verdict) for their values |
 
 **Method Information**
 
@@ -1386,6 +1387,7 @@ dictionary of everything, or `propertynames(result)` for the field names.
 | Field            | Type    | Description                    |
 | ---------------- | ------- | ------------------------------ |
 | `n_observations` | Int     | Number of observations (N)     |
+| `depvar_fingerprint` | NamedTuple | `(nobs, crc32c)`: the number of observations and a CRC-32C checksum of the dependent variable as supplied; it holds no data. The checksum follows the values in their row order and in the precision supplied. `lrtest` compares the fingerprints of its two fits |
 | `loglikelihood`  | Float64 | Maximized log-likelihood value |
 | `coeff`          | Vector  | Estimated coefficient vector   |
 | `std_err`        | Vector  | Standard errors: from the inverse Hessian, or from the inverse OPG for Laplace noise (see `vcov_type`) |
@@ -1510,15 +1512,15 @@ result = sfmodel_fit(spec = myspec, method = mymeth)
 
 #### Output Display
 
-With the defaults (`show_table = true`, `verbose = true`) the function prints the items below. Items 2 and 3 appear only with `verbose = true`; item 4 appears whatever `show_table` and `verbose` are, unless `shape_warning = false`; the others need `show_table = true`.
+With the defaults (`show_table = true`, `verbose = true`) the function prints the items below. Items 2 and 3 appear only with `verbose = true`. Item 4 appears whatever `show_table` and `verbose` are; `shape_warning = false` turns off most of its messages. The other items need `show_table = true`.
 
 1. Model specification summary (distributions, sample size, etc.)
 2. Warmstart progress (if a warmstart runs)
 3. Main optimization progress
-4. A warning when an estimated shape lies where the default MCI rule, or MSLE for the Lomax, is unreliable
+4. Messages about the accuracy of the simulated likelihood, printed after the integration check. They concern a shape parameter in a range where the simulation may be less accurate, a nearly degenerate truncated normal or lognormal, or a low effective sample size. Each message gives the verdict of the integration check and says what you can try. [Detectors and `result.accuracy`](#accuracy-verdict) explains when they appear.
 5. Formatted coefficient table with standard errors, z-statistics, p-values, and confidence intervals
 6. When the BFGS finish ran: the iteration count of both stages, `<m> (<main solver>) + <f> (BFGS finish)`, and the line `BFGS finish: the main solver stopped without convergence; BFGS continued from its endpoint.`
-7. The integration check's line after "Converged:" in the table header, when `integration_check` is on
+7. The integration check's line after "Converged:" in the table header, whenever the check ran
 8. For Laplace-noise fits, the line `Standard errors: outer product of gradients (OPG)` after the log-likelihood
 9. Auxiliary table converting log-transformed parameters to original scale
 10. Additional statistics (the OLS log-likelihood for cross-sectional fits, the skewness of the OLS residuals, mean efficiency indices, marginal effects)
@@ -1559,7 +1561,9 @@ In the `:MLE` bootstrap of marginal effects, an error while a resample's Hessian
 
 <a id="integration-check"></a>
 
-**Integration check.** The integration check tells you whether an MCI or MSLE fit used enough draws; `converged` and `redflag` describe only the optimizer. Turn it on with `integration_check = true` in `sfmodel_fit()` or `sfmodel_panel_fit()`. It works for cross-sectional and `panel_TFE` models and is ignored by `method = :MLE`. At the estimate $\hat\theta$, without re-estimating, it repeats the computation with four times the draws ($4S$, where $S$ is `n_draws`) and reports:
+**Integration check.** The integration check tells you whether an MCI or MSLE fit used enough draws. `converged` and `redflag` cannot tell you this, because they describe only the optimizer. The check covers cross-sectional and `panel_TFE` models. By default it runs only when a fit is flagged, that is, when the estimates show a warning sign (see below). Set `integration_check = true` in `sfmodel_fit()` or `sfmodel_panel_fit()` to run it after every fit. `method = :MLE` ignores the option.
+
+The check does not re-estimate the model. At the estimate $\hat\theta$, it repeats the computation with four times the draws ($4S$, where $S$ is `n_draws`) and reports:
 
 1. the change in the simulated log-likelihood, $\Delta = \ell_{4S} - \ell_S$;
 2. how far, in standard errors, re-estimating with $4S$ draws would move each coefficient (a one-step approximation), and which coefficient would move most.
@@ -1568,11 +1572,46 @@ Each part reads OK, CAUTION or FAIL, and the check reports the worse of the two.
 
 The verdict is stored in `result.integration_check`, a NamedTuple whose `status` is `:OK`, `:CAUTION`, `:FAIL`, `:not_available` or `:error`; `delta_loglik`, `max_shift_se` and `max_shift_param` give the figures, and `propertynames(result.integration_check)` lists all fields. With `show_table = true`, one line of the table header shows the verdict. The check changes no estimate, standard error, `converged` or `redflag`.
 
+`integration_check` has three settings.
+
+- `:when_flagged` (the default): the check runs only when the fit is flagged, that is, when one of the detectors described below finds a warning sign at the estimate.
+- `true`: the check runs after every fit.
+- `false`: the check does not run.
+
+When the check did not run, `result.integration_check` is `nothing` and `result.accuracy.status` is `:unverified`. A fit that is not flagged can still be inaccurate: the detectors cover known cases only. Use `true` when you need the fit verified, in particular before a likelihood-ratio test.
+
+A NamedTuple of thresholds (above) works like `true`, with those thresholds.
+
+<a id="accuracy-verdict"></a>**Detectors and `result.accuracy`.** A detector looks at the estimates for one warning sign, a condition under which the simulated likelihood is known to lose accuracy. When it finds the sign, it flags the fit. SFrontiers has three detectors for MCI and MSLE fits:
+
+- *The shape-range check.* The estimated shape parameter of a Gamma, Weibull or Lomax fit lies in a range where the simulation may be less accurate. See [Shape ranges where MCI may be less accurate](#shape-ranges-where-mci-is-unreliable).
+- *The near-degeneracy check* (MCI only). The estimated truncated normal or lognormal is nearly degenerate. See [Nearly degenerate truncated normal and lognormal](#near-degeneracy-check).
+- *The effective sample size* (cross-sectional fits only). For at least one observation, the simulated likelihood effectively rests on fewer than 10 draws.
+
+Each detector that flags the fit prints one message, after the integration check. The message says what you can try, and its form depends on the integration check:
+
+| Integration check | Message |
+| --- | --- |
+| reads OK | A note. The effective sample size prints no message |
+| reads CAUTION or FAIL | A warning that the estimates, standard errors and efficiency indices may not be accurate |
+| did not run, or is not available | A warning that the accuracy of the fit has not been checked, with the reason |
+
+When the integration check reads CAUTION or FAIL although no detector flagged the fit, SFrontiers prints a warning too. `shape_warning = false` turns off all of these messages except those about the effective sample size.
+
+The outcome is stored in `result.accuracy`, which has four fields:
+
+- `status`: `:ok`, `:caution` or `:fail`, the verdict of the integration check. It is `:unverified` when there is no verdict, and `:exact` for `method = :MLE`, whose likelihood is not simulated.
+- `reason`: why the status is `:unverified`; empty otherwise.
+- `flagged`: `true` when a detector flagged the fit.
+- `detectors`: what each detector found, in the fields `shape` (the shape-range check), `degenerate` (the near-degeneracy check) and `ess` (the effective sample size). A field is `nothing` when the detector does not apply to the fit.
+
+Neither the detectors nor the integration check changes the estimates.
+
 The check is not available for user-supplied draws or for a recycled Halton sequence shorter than $4S$ points. When the variance matrix is not usable (see `redflag`), only the log-likelihood part is reported. An error that does not shrink as the draws increase stays invisible to it.
 
-On CAUTION or FAIL, increase `n_draws` and refit. For MCI, also try `transformation = :logistic_2_rule` or `method = :MSLE`; where the model has a closed form, compare with `method = :MLE`. Before a likelihood-ratio test between two simulated fits, run the check on both.
+On CAUTION or FAIL, increase `n_draws` and refit. For MCI, also try `transformation = :logistic_2_rule` where the fit does not already use it, or, except for the Gamma, the Weibull and the Lomax, `method = :MSLE`; where the model has a closed form, compare with `method = :MLE`. Before a likelihood-ratio test between two simulated fits, fit both with `integration_check = true` and read the check of both; `lrtest` and `sf_vs_ols` print the verdict of each check and warn when a check reads CAUTION or FAIL or did not run.
 
-The check costs about 3% of the time of a default fit. During the check the $4S$ draws are held in memory ($N \times 4S$ values, 0.66 GB at $N = 5{,}000$ with the default draws in `Float64`), and `chunks` bounds the rest of its memory as it does the fit's.
+During the check the $4S$ draws are held in memory ($N \times 4S$ values, 0.66 GB at $N = 5{,}000$ with the default draws in `Float64`).
 
 <a id="sfmodel_mixtable-and-sfmodel_chisquaretable"></a>
 
@@ -1657,7 +1696,7 @@ summary(result);   show(result)
 | Argument | Type        | Description                                                                                  | Required |
 | -------- | ----------- | -------------------------------------------------------------------------------------------- | -------- |
 | `result` | `SFResult`  | A fitted model object returned by `sfmodel_fit()`.                                           | Yes      |
-| `level`  | Real        | Confidence level (default `0.95`). Applies to `confint` and to the interval columns of `coeftable`. | No       |
+| `level`  | Real        | Confidence level, between 0 and 1 (default `0.95`); any other value is an error. Applies to `confint` and to the interval columns of `coeftable`. The bootstrap tools and `sfmodel_MoMTest` take the significance level instead (default `0.05`). | No       |
 
 #### Return Value
 
@@ -1928,13 +1967,30 @@ lrtest(restricted, unrestricted; mixed = false, dof = nothing)
 
 **Why `sf_vs_ols` refuses other models.** In the other models some parameters vanish from the likelihood under $H_0$: the truncated-normal location $\mu$, the shape parameters of the Weibull, Gamma, Lomax and Lognormal distributions, heteroscedasticity and scaling coefficients, and copula parameters. Counting them does not determine the null distribution. For the exponential, Rayleigh and Erlang distributions no published derivation of the null distribution is known. With Student-t or Laplace noise the model without inefficiency is not the normal OLS regression. Panel models are not supported. The error message names the reason. `sf_vs_ols` no longer accepts a `dof` keyword.
 
+**Same observations.** `lrtest` requires both models to be estimated on the same observations, so pass the same data arrays to both fits. It stops with an error when the two fits differ in the number of observations, in the dependent variable or, for two `panel_TFE` fits by MCI or MSLE, in the number of firms. The dependent variables are compared value by value in row order, so the same observations in another order are refused as well. `lrtest` cannot check whether the regressors come from the same observations, or whether the models are nested. `lrtest` and `sf_vs_ols` warn when the LR statistic is negative.
+
 **`lrtest(...; mixed = true)`** refers the statistic to $\tfrac{1}{2}\chi^2(\mathrm{dof} - 1) + \tfrac{1}{2}\chi^2(\mathrm{dof})$. This reference applies when one of the dof restrictions places a parameter on the boundary of the parameter space and every other parameter is identified under $H_0$ (Self and Liang 1987). It does not apply when parameters vanish from the likelihood under $H_0$, as for $\sigma_u^2 = 0$ in a truncated-normal or heteroscedastic model.
+
+**A copula under the alternative.** When the restricted fit has no copula and the unrestricted fit has a Clayton, Clayton 90° or Gumbel copula, independence lies on the boundary of the copula's parameter space ($\rho \to 0$ for the two Clayton copulas, $\rho = 1$ for the Gumbel), so the $\chi^2$ reference distribution does not apply to the statistic (Self and Liang 1987). With `mixed = false`, `lrtest` warns and recommends `mixed = true`. With `mixed = true` the reference is $\tfrac{1}{2}\chi^2(0) + \tfrac{1}{2}\chi^2(1)$ when the copula is the only restriction, which accounts for the boundary. The p-value is approximate, because the other conditions behind this reference have not been verified for these models; the printed result says so in its `reference` line. For the Gaussian copula, independence ($\rho = 0$) is an interior point, and `lrtest` adds nothing. See [Identification and testing](#identification-and-testing).
 
 **Simulated log-likelihoods.** With `method = :MSLE` or `:MCI`, a fit's log-likelihood is simulated and carries a simulation error that shrinks as `n_draws` grows. In an LR statistic the errors of the two fits enter as a difference. Common draws (the same method, `n_draws`, draw scheme and, for MCI, transformation rule) reduce the error of the difference but do not remove it. When the draws differ, the errors do not cancel; when only one log-likelihood is simulated, its error enters in full.
 
-`lrtest` compares the draw settings stored in the two results and warns when they differ or when only one log-likelihood is simulated. Whenever a log-likelihood is simulated, it adds a `simulation` line to the printed result. It cannot check user-supplied draws, and it does not compare inefficiency distributions: under MCI, different distributions transform the same draws differently (for example the Gamma and Erlang scales), so their simulation errors need not cancel even with identical settings. `sf_vs_ols` prints no simulation line; for a simulated fit its result has `simulated = :unrestricted`.
+Whenever a log-likelihood is simulated, `lrtest` and `sf_vs_ols` add a `simulation` line to the printed result. The line says which log-likelihoods are simulated and with which draws. It ends with the verdict of the [integration check](#integration-check) of each simulated fit:
 
-To see how large the simulation error is, fit both models with `sfmodel_fit(..., integration_check = true)` (see [Integration check](#integration-check)). The usual $\chi^2$ reference for a simulated LR statistic is justified asymptotically only when `n_draws` grows faster than the square root of the sample size (Lee 1999), a result derived for random draws. Whatever the draws, also refit both models with more draws and check that the statistic has stopped moving, or compare with `method = :MLE` where the model has a closed form.
+- OK, CAUTION or FAIL, with the change of the log-likelihood from $S$ to $4S$ draws;
+- "not run", when the fit was not flagged under the default `:when_flagged`, or used `integration_check = false`;
+- "not available", when the integration check could not run, for example with user-supplied draws.
+
+`lrtest` warns when simulation error may affect the test, that is, when
+
+- the draw settings of the two fits differ, or the draws are user-supplied, so that `lrtest` cannot compare them;
+- only one of the two log-likelihoods is simulated;
+- the integration check of a simulated fit reads CAUTION or FAIL. Refit with more draws, or with `method = :MLE` where the model has a closed form;
+- the integration check of a simulated fit did not run or is not available.
+
+`sf_vs_ols` warns for every MSLE or MCI fit, because the OLS log-likelihood is not simulated. `lrtest` does not warn when the two fits have different inefficiency distributions. Under MCI, different distributions use the same draws differently, so the simulation errors need not cancel.
+
+A check that reads OK says that the log-likelihood of the fit barely moves with four times the draws; it does not make the $\chi^2$ reference exact. The usual $\chi^2$ reference for a simulated LR statistic is justified asymptotically only when `n_draws` grows faster than the square root of the sample size (Lee 1999), a result derived for random draws. Whatever the draws, also refit both models with more draws and check that the statistic has stopped moving, or compare with `method = :MLE` where the model has a closed form.
 
 #### Return Value
 
@@ -1950,7 +2006,10 @@ An `LRTestResult` struct with the following fields:
 | `ll_restricted`    | Restricted-model log-likelihood $\ell_R$                                      |
 | `ll_unrestricted`  | Unrestricted-model log-likelihood $\ell_U$                                    |
 | `simulated`        | Which log-likelihoods are simulated: `:none`, `:restricted`, `:unrestricted` or `:both` |
-| `simulation_note`  | The line printed under `simulation`; empty when nothing is printed            |
+| `simulation_note`  | The line printed under `simulation`, which ends with the verdict of the integration check of each simulated fit; empty when nothing is printed |
+| `reference_note`   | The line printed under `reference` when `mixed = true` tests a Clayton, Clayton 90° or Gumbel copula against a model without a copula; empty otherwise |
+
+The printed p-value has six decimal places, or three significant digits when it is below $10^{-4}$; the field `pvalue` keeps the unrounded value.
 
 #### Example
 
@@ -2064,7 +2123,7 @@ A `Vector{Float64}` for scalar targets; an $N \times L$ `Matrix` for `:marginal`
 
 `predict()` reads the method and model from the fitted object, so you do not need to choose a method or tune anything. Model combinations the package does not fit raise an informative error at call time.
 
-For panel fits (`:panel_TFE`, `:panel_TFE_CSW`, `:panel_TRE`) you must pass `id=`: a vector of firm identifiers, one per observation, with rows grouped contiguously by firm, as at fit time. `predict()` uses it to rebuild the panel structure and to match new-data firms to the training firms.
+For panel fits (`:panel_TFE`, `:panel_TFE_CSW`, `:panel_TRE`) you must pass `id=`: a vector of firm identifiers of the same type as at fit time, one per observation, with rows grouped contiguously by firm. `predict()` uses it to rebuild the panel structure and to match new-data firms to the training firms.
 
 **Draws for new rows and new firms.** `predict()` computes `jlms` and `bc` with the fit's own draws. In a cross-sectional frame, row i uses the draws of row i of the estimation sample; in a frame with more rows than the estimation sample, row i uses the draws of estimation row mod1(i, N_train). In panel models, a firm of the estimation sample is matched by `id` and uses its own draws. A new firm uses the draws of an estimation firm: the k-th new firm in the frame, in order of first appearance, uses the draws of the k-th estimation firm, restarting from the first estimation firm when there are more new firms than estimation firms.
 
@@ -2365,33 +2424,42 @@ The package offers three estimation methods. MLE evaluates the log-likelihood wi
 
 > For a model supported by both MCI and MSLE, the two simulation methods typically produce similar estimates. They build the likelihood differently, however, so they can respond differently to the choice of distribution, sample size, and starting values. In particular, when the data do not conform well to the assumed distributional shape, the finite set of draws may cover the tails unevenly, and the two methods then weight those observations differently.
 
-> **Caveat: MCI, the draw transformation, and its scale.** An MCI fit can report convergence while its likelihood, `jlms` and `bc` are far from their exact values (symptoms: `bc` pinned at exactly 1.0 and implausibly small `jlms`). MCI evaluates the likelihood by importance sampling: it maps each uniform draw t to an inefficiency value u by a fixed transformation, whose width is set by a per-family **scale parameter**, and reweights the integrand by the transformation's Jacobian. Accuracy at a given `n_draws` therefore depends on how well that scale matches where the fitted distribution puts its mass. When the two are far apart, the weights collapse onto a few draws, or every draw lands where the integrand is negligible. Run the [integration check](#integration-check) whenever a fit falls in one of the situations below, and on each fit when a comparison of log-likelihoods across inefficiency families matters for your conclusion.
+> **Caveat: MCI, the draw transformation, and its scale.** An MCI fit can report convergence while its likelihood, `jlms` and `bc` are not accurate (symptoms: `bc` pinned at exactly 1.0 and implausibly small `jlms`). MCI evaluates the likelihood by importance sampling: it maps each uniform draw t to an inefficiency value u by a fixed transformation, whose width is set by a per-family **scale parameter**, and reweights the integrand by the transformation's Jacobian. Accuracy at a given `n_draws` therefore depends on how well that scale matches where the fitted distribution puts its mass. When the two are far apart, the weights collapse onto a few draws, or every draw lands where the integrand is negligible. The [integration check](#integration-check) tells whether a fit is affected; by default it runs only when the fit is flagged, so set `integration_check = true` whenever a fit falls in one of the situations below, and on each fit when a comparison of log-likelihoods across inefficiency families matters for your conclusion.
 >
-> For cross-sectional MCI fits, and `predict` on them, SFrontiers also prints a warning when the per-observation effective sample size of the jlms/bc importance weights falls below 10. `verbose` and `shape_warning` do not turn it off; `panel_TFE` fits print none. The warning is neither necessary nor sufficient: with Halton draws such small values also occur when the fit is accurate, and a transformation that is merely too wide passes it while more than a nat off. The integration check decides.
+> For cross-sectional MCI and MSLE fits, SFrontiers also looks at the per-observation effective sample size of the jlms/bc weights, also when `jlms_bc_index = false`. When it falls below 10 (or is not finite) for an observation, the fit is flagged, so the integration check runs. When the check reads CAUTION or FAIL, the fit prints a warning that names the remedy. When the check reads OK, nothing is printed, and the results table shows the check's line. When the check did not run (`integration_check = false`) or is not available, the fit prints a warning that says so. `verbose` and `shape_warning` do not turn these warnings off. `predict` on an MCI fit prints a warning of its own. `panel_TFE` fits have no such diagnostic. The effective sample size is neither necessary nor sufficient: with Halton draws such small values also occur when the fit is accurate, and a transformation that is merely too wide passes it while more than a nat off. The integration check decides.
 >
 > **Situations where the draws miss the mass.**
 >
-> - *A concentrated truncated normal* (large $\mu/\sigma_u$, an almost deterministic inefficiency level; scaling property model included). The MCI draws thin out as $u$ grows and end near $\sigma_u \times$ `n_draws`. In simulated samples of 500 observations at 8,192 draws, the MCI log-likelihood was within 0.015 nats of the exact value for $\mu/\sigma_u$ from $-6$ to 10, but 65 to 2,400 nats off at $\mu/\sigma_u = 100$, depending on the noise. Refit with `method = :MSLE`, whose inverse-CDF draws follow the estimated distribution, or with `:MLE` where the model allows it; this usually works better than increasing `n_draws` substantially. With shared draws (`multiRand = false`) the MCI objective can also have spurious maxima at which a fit stops with `converged = true` and `redflag = 0`; the integration check flags them.
+> - *A concentrated truncated normal* (large $\mu/\sigma_u$, an almost deterministic inefficiency level; scaling property model included). The MCI draws thin out as $u$ grows and end near $\sigma_u \times$ `n_draws`. In simulated samples of 500 observations at 8,192 draws, the MCI log-likelihood was within 0.015 nats of the exact value for $\mu/\sigma_u$ from $-6$ to 10, but 65 to 2,400 nats off at $\mu/\sigma_u = 100$, depending on the noise. SFrontiers flags this case after the fit ([the near-degeneracy check](#near-degeneracy-check) below). Refit with `method = :MSLE`, whose inverse-CDF draws follow the estimated distribution, or with `:MLE` where the model allows it; this usually works better than increasing `n_draws` substantially. With shared draws (`multiRand = false`) the MCI objective can also have spurious maxima at which a fit stops with `converged = true` and `redflag = 0`; the integration check flags them.
 > - *A truncated normal far in its lower tail* ($\mu/\sigma_u$ very negative). The mass piles up within about $\sigma_u / |\mu/\sigma_u|$ of zero, far inside the transformation's scale $\sigma_u$. At $\mu/\sigma_u = -20$ and $-50$ the log-likelihood was up to 0.066 nats off under MCI and 0.0013 under MSLE; use `:MSLE` or `:MLE` there.
-> - *MSLE's own limit.* Its draws reach only as far as the upper quantiles of the fitted distribution. An observation far in the upper tail (a large negative residual for a production frontier) therefore gets too low a simulated likelihood and too small a `jlms`, which also pulls the estimates. More draws help little when that tail is thin; MCI, whose transformation reaches much farther, stays accurate there. MSLE has no effective-sample-size warning.
+> - *MSLE's own limit.* Its draws reach only as far as the upper quantiles of the fitted distribution. An observation far in the upper tail (a large negative residual for a production frontier) therefore gets too low a simulated likelihood and too small a `jlms`, which also pulls the estimates. More draws help little when that tail is thin; MCI, whose transformation reaches much farther, stays accurate there. The effective sample size of an MSLE fit is a detector, as that of an MCI fit (see above).
 > - *Copulas.* The MCI draw error is larger with a copula. A copula fit, under MCI or MSLE, that ends with the dependence parameter at the edge of its range (in the cases checked, a Gaussian $\rho$ of $\pm 0.999$, often with $\sigma_u$ or $\sigma_v$ collapsing toward 0) can have a simulated log-likelihood that is too high and still report convergence. Run the integration check before using its log-likelihood or estimates.
 >
-> <a id="shape-ranges-where-mci-is-unreliable"></a>**Shape ranges where MCI is unreliable.** Four ranges of the inefficiency shape are hard for the simulated likelihood:
+> <a id="shape-ranges-where-mci-is-unreliable"></a>**Shape ranges where MCI may be less accurate.** In five ranges of the inefficiency shape, the simulated likelihood may need more draws, another transformation rule or another method:
 >
-> | Method and rule | Range | Reason |
+> | Method and family | Range | Reason |
 > | --- | --- | --- |
-> | MCI, Gamma, `:expo_rule` | $k < 0.6$ | Near zero the importance weights behave like $u^{k-1}$; for $k \le 0.5$ they have infinite variance, whatever the scale |
-> | MCI, Weibull, `:expo_rule` | $k < 1$ | The weights have infinite variance, near zero and in the tail, for every k below 1 |
-> | MCI, Lomax, `:logistic_1_rule` | $\alpha < 3$ | A few observations lie far out in the heavy tail, where hardly any draw lands |
+> | MCI, Gamma | $k < 0.6$ | Near zero the importance weights have infinite variance for $k \le 0.5$ under `:expo_rule` and `:logistic_1_rule`, and for $k \le 0.25$ under `:logistic_2_rule`, whatever the scale |
+> | MCI, Weibull | $k < 1$ | Under `:expo_rule` the weights have infinite variance in the tail for every $k$ below 1; near zero, as for the Gamma |
+> | MSLE, Weibull | $k < 1$ | The heavy tail needs many more draws than the default |
+> | MCI, Lomax | $\alpha < 3$ | A few observations lie far out in the heavy tail, where hardly any draw lands |
 > | MSLE, Lomax | $\alpha < 30$ | The heavy tail needs many more draws than the default |
 >
-> After a fit whose estimate lies in one of these ranges, SFrontiers prints a warning that names the alternatives. Like the effective-sample-size warning, it flags a possible problem rather than establishing one. Every Gamma, Weibull and Lomax MCI fit under the default rule, and every Lomax MSLE fit (cross-sectional or `panel_TFE`), stores the verdict in `result.shape_check`: the threshold and whether the estimate lies below it, and for a heteroscedastic shape how many observations do and the smallest value. For other families and rules the field is `nothing`. `shape_warning = false` in `sfmodel_fit()` or `sfmodel_panel_fit()` turns the warning off; the verdict is stored either way. Three points:
+> When an estimated shape lies in one of these ranges, the fit is flagged and SFrontiers prints a message that says what you can try. The message is a note when the integration check reads OK, and a warning otherwise. The verdict is stored in `result.shape_check`: the threshold, whether the estimate lies below it and, for a heteroscedastic shape, how many observations do.
 >
-> - Below the Gamma and Weibull thresholds the estimated shape tends to come out too high, so a fit can end above its threshold and the warning can miss it. The integration check is the general detector.
-> - The thresholds were found on simulated samples of 500 observations at 4,096 draws (8,192 for the MSLE Lomax), and the warning uses them whatever `n_draws` is. With fewer draws the ranges widened: at 1,024 draws to Weibull $k < 1.2$, Lomax $\alpha < 5$, and every $\alpha$ up to 100 for the MSLE Lomax. With more draws they narrowed: at 8,192 to Gamma $k < 0.5$ and Lomax $\alpha < 2.5$. With very small noise ($\sigma_v$ about a tenth of the spread of $u$) they reached Weibull $k < 1.2$ and Lomax $\alpha < 4$. `panel_TFE` samples showed the same Gamma and Weibull problems at smaller sizes, while the Lomax ranges mattered little there.
-> - The MSLE Lomax range covers the heavy tails for which the Lomax is usually chosen, so nearly every MSLE Lomax fit prints the warning: it concerns the method at such shapes, not the particular fit.
+> The ranges apply under every transformation rule, but `:logistic_2_rule` copes with smaller shapes than the other two rules. A fit under it is often accurate in these ranges, and the message is then a note. For the Lomax, keep the default rule, `:logistic_2_rule`: `:expo_rule` may be less accurate even above the threshold of 3. Three points:
 >
-> **Alternatives.** Refit with `transformation = :logistic_2_rule` (the rules are listed under [sfmodel_method()](#sfmodel_method)); its draws are denser near zero and reach farther into the tail. In the samples it was within 0.83 nat for Gamma $k$ from 0.25 up, 0.057 for Weibull $k$ from 0.5 up and 0.14 for Lomax $\alpha$ from 2 up, which makes it also the alternative to an MSLE Lomax fit. It is not the default because it was checked on fewer designs. Otherwise use `method = :MSLE` where the model has it (not the Gamma; for the Weibull below $k = 1$ it was more than 1 nat off in up to 6 of 20 samples), or many more draws. At the smallest shapes checked (Gamma $k \le 0.2$, Weibull $k \le 0.3$, Lomax $\alpha \le 1$) no alternative was reliable. Run the integration check on any refit.
+> - Below the Gamma and Weibull thresholds the estimated shape tends to come out too high, so a fit can end above its threshold and the message can miss it. To have such a fit checked, set `integration_check = true`.
+> - The thresholds were found on simulated samples of 500 observations at 4,096 draws (8,192 for the MSLE Lomax), and the shape-range check uses them whatever `n_draws` is. With fewer draws the ranges widened: at 1,024 draws to Weibull $k < 1.2$, Lomax $\alpha < 5$, and every $\alpha$ up to 100 for the MSLE Lomax. With more draws they narrowed: at 8,192 to Gamma $k < 0.5$ and Lomax $\alpha < 2.5$. With very small noise ($\sigma_v$ about a tenth of the spread of $u$) they reached Weibull $k < 1.2$ and Lomax $\alpha < 4$. `panel_TFE` samples showed the same Gamma and Weibull problems at smaller sizes, while the Lomax ranges mattered little there.
+> - The MSLE Lomax range covers the heavy tails for which the Lomax is usually chosen, so nearly every MSLE Lomax fit prints the message: the range concerns the method at such shapes, and the verdict of the integration check in the message concerns the particular fit.
+>
+> <a id="near-degeneracy-check"></a>**Nearly degenerate truncated normal and lognormal.** A truncated normal is nearly degenerate when $\mu/\sigma_u$ is large: almost all of its mass then lies close to $\mu$. For the lognormal, the ratio that matters is $e^{\mu/2}/\sigma$, where $\sigma$ is the standard deviation of $\ln u$. When the ratio is large, few MCI draws fall where the mass is, and the simulated log-likelihood may not be accurate.
+>
+> After every MCI fit of these two families, SFrontiers computes the ratio at the estimates. It flags the fit when the ratio exceeds $0.8\sqrt{S}$ for any observation, which is 51.2 at the default $S = 4{,}096$. In simulated samples of 500 observations under the default rule, the log-likelihood was accurate up to this value and inaccurate from $1.5\sqrt{S}$ on.
+>
+> For a fit flagged by this check, refit with `method = :MSLE`, or with `method = :MLE` where the model has a closed form. This helps more than raising `n_draws`, because MSLE takes its draws from the inefficiency distribution itself, so they fall where the mass is. Avoid `:expo_rule` for these two families: it may lose accuracy at much smaller ratios than the default rule.
+>
+> **Alternatives for small shapes.** Refit by MCI with `transformation = :logistic_2_rule` (the rules are listed under [sfmodel_method()](#sfmodel_method)). Its draws are denser near zero and reach farther into the tail. In simulated samples, its log-likelihood was within 0.83 of the exact value for Gamma $k$ from 0.25 up, within 0.057 for Weibull $k$ from 0.5 up and within 0.14 for Lomax $\alpha$ from 2 up. It is the default rule for the Lomax; for the Gamma and the Weibull it is not, because it was checked on fewer designs. If the fit already uses this rule, increase `n_draws`. MSLE is not an alternative: it is not available for the Gamma, and for the Weibull and the Lomax it is less accurate than this rule in these ranges. At the smallest shapes checked (Gamma $k \le 0.2$, Weibull $k \le 0.3$, Lomax $\alpha \le 1$), no method was reliable. Run the integration check on any refit.
 
 ### GPU Computation
 
@@ -2402,7 +2470,7 @@ GPU acceleration is available for the simulation-based methods, MCI and MSLE, an
 **Requirements:**
 
 1. An NVIDIA GPU with a compatible driver installed on the machine.
-2. The Julia package CUDA.jl (`using CUDA`). Julia 1.10 or later is required.
+2. The Julia package CUDA.jl (`using CUDA`), version 6.4 or earlier. Julia 1.10 or later is required.
 3. CUDA.jl must be loaded **before** SFrontiers.jl in every session. SFrontiers detects CUDA at load time; if the order is reversed, GPU features will not be available and you must restart Julia (see [Section 3](#installation-and-dependencies)).
 
 **Usage:**
@@ -2512,11 +2580,11 @@ The estimation output includes a copula auxiliary table showing:
 
 The dependence parameter $\rho$ is identified only through the assumed marginal distributions of $v$ and $u$ and the assumed copula.
 
-Copula fits need enough draws. Refit with a larger `n_draws` and check that the estimates and the log-likelihood do not move materially, or run the [integration check](#integration-check) (`sfmodel_fit(..., integration_check = true)`), which makes this comparison without a refit.
+Copula fits need enough draws. Refit with a larger `n_draws` and check that the estimates and the log-likelihood do not move materially, or set `integration_check = true` and read the [integration check](#integration-check), which makes this comparison without a refit.
 
-The z statistic printed for `theta_rho` tests `theta_rho = 0`, which is independence only for the Gaussian copula ($\rho = 0$); even there the test can mislead when identification is weak. For the Clayton and Clayton 90° copulas, `theta_rho = 0` means $\rho \approx 1$, that is, Kendall's $\tau \approx 1/3$ (Clayton) or $-1/3$ (Clayton 90°); for the Gumbel copula it means $\rho = 2$ ($\tau = 1/2$). For these three copulas the printed z statistic does not test independence.
+The z statistic printed for `theta_rho` tests `theta_rho = 0`, which is independence only for the Gaussian copula ($\rho = 0$); even there the test can mislead when identification is weak. For the Clayton and Clayton 90° copulas, `theta_rho = 0` means $\rho \approx 1$, that is, Kendall's $\tau \approx 1/3$ (Clayton) or $-1/3$ (Clayton 90°); for the Gumbel copula it means $\rho = 2$ ($\tau = 1/2$). For these three copulas, judge the dependence by $\rho$ and Kendall's $\tau$ and test independence with `lrtest`, as the note under the copula table of their fits says.
 
-For the Clayton, Clayton 90° and Gumbel copulas, independence lies on the boundary of the parameter space ($\rho \to 0$ for Clayton and Clayton 90°, $\rho = 1$ for Gumbel), so the usual $\chi^2$ reference distribution of a likelihood-ratio test of independence may not apply (Self and Liang 1987; Andrews 1999). When a copula model is compared with the model without a copula (`copula = :None`), fit both with the same, sufficient number of draws.
+For the Clayton, Clayton 90° and Gumbel copulas, independence lies on the boundary of the parameter space ($\rho \to 0$ for Clayton and Clayton 90°, $\rho = 1$ for Gumbel), so the usual $\chi^2$ reference distribution of a likelihood-ratio test of independence does not apply (Self and Liang 1987; Andrews 1999). When a copula model is compared with the model without a copula (`copula = :None`), fit both with the same, sufficient number of draws. Set `mixed = true` in `lrtest`: its reference accounts for the boundary, and the p-value is approximate (see [Section 7.5](#sec6-hypothesis-testing)).
 
 ### Scaling Property Model (Cross-Sectional)
 
@@ -2696,7 +2764,7 @@ The table is a guide for a single model. **Comparing log-likelihoods across inef
 - use the GPU;
 - for exploratory work on a CPU or a very large sample, lower `n_draws` to a smaller power of two, such as 1,024 or 2,048, and confirm the final estimates at the default.
 
-To check that a fit's draws suffice, turn on the integration check (`integration_check = true` in [sfmodel_fit()](#sfmodel_fit)), which re-evaluates the fit with four times as many draws, or refit with `n_draws = 2^15` and confirm that the results have stopped moving.
+To check that a fit's draws suffice, fit with `integration_check = true` in [sfmodel_fit()](#sfmodel_fit), which re-evaluates the fit with four times as many draws, or refit with `n_draws = 2^15` and confirm that the results have stopped moving.
 
 ```julia
 meth = sfmodel_method(
@@ -3082,7 +3150,7 @@ In the Wang and Ho (2010) panel model (`panel_TFE`), within-group demeaning elim
 - **Do NOT include a column of ones** in `frontier` or `zvar`.
 - The model will raise an error if a constant column is detected.
 - This differs from cross-sectional models, where constants are typically required.
-- The same applies to `panel_TFE_CSW`, though there the check fires at `sfmodel_fit()` rather than at `sfmodel_spec()`. For `panel_TRE`, a constant term **is** allowed in `frontier` (see [Section 10.1](#theoretical-background)).
+- The same applies to `panel_TFE_CSW`, though there the check runs at `sfmodel_fit()` rather than at `sfmodel_spec()`. For `panel_TRE`, a constant term **is** allowed in `frontier` (see [Section 10.1](#theoretical-background)).
 
 
 
@@ -3097,8 +3165,8 @@ They are listed here so that `names(SFrontiers)` and the manual agree.
 
 | Function | What it is |
 | --- | --- |
-| `sfmodel_CI` | Bias-corrected percentile bootstrap confidence intervals, `sfmodel_CI(; bootdata, observed, level = 0.05)`, one per column of an $R \times K$ matrix of bootstrap replicates; `level` is the significance level (0.10 gives a 90% interval). Its usual input is the bootstrap data of `MLE_Backend.sfmodel_boot_marginal(...; getBootData = true)` (see [Bootstrap standard errors](#bootstrap-marginal)). |
-| `sfmodel_MoMTest` | Moment-based test of the distributional assumptions of the composed error: normal noise together with half-normal or exponential inefficiency (Chen and Wang 2012). |
+| `sfmodel_CI` | Bias-corrected percentile bootstrap confidence intervals, `sfmodel_CI(; bootdata, observed, level = 0.05)`, one per column of an $R \times K$ matrix of bootstrap replicates; `level` is the significance level (0.10 gives a 90% interval), unlike the `level` of `confint` and `coeftable`, which is the confidence level. Its usual input is the bootstrap data of `MLE_Backend.sfmodel_boot_marginal(...; getBootData = true)` (see [Bootstrap standard errors](#bootstrap-marginal)). |
+| `sfmodel_MoMTest` | Moment-based test of the distributional assumptions of the composed error: normal noise together with half-normal or exponential inefficiency (Chen and Wang 2012). A call: `sfmodel_MoMTest((:type, [:prod]), (:dist, [:e]), (:depvar, [:y]), (:frontier, [:_cons, :x1]); data = df)`, with `:prod` or `:cost` for the type and `:h` or `:e` for the half-normal or the exponential distribution; the data frame `df` holds the columns `y`, `x1` and `_cons`, a column of ones. |
 | `sfmodel_panel_spec`, `sfmodel_panel_method`, `sfmodel_panel_init`, `sfmodel_panel_opt`, `sfmodel_panel_fit` | The panel backend's own interface. The unified `sfmodel_spec` / `sfmodel_method` / `sfmodel_init` / `sfmodel_opt` / `sfmodel_fit` with `datatype = :panel_TFE` route to these, and are the documented way in. |
 
 ---

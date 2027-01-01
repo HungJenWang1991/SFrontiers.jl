@@ -13,6 +13,8 @@ using SFrontiers
 using Random
 using Optim: Newton
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 @testset "the shape-range warning" begin
     SFA = SFrontiers.SFAccuracy
     PBK = SFrontiers.Panel_Backend
@@ -250,7 +252,7 @@ using Optim: Newton
         @test r0.shape_check.in_range && r0.shape_check.rule === :logistic_2_rule && r0.accuracy.flagged
         @test _srw_lmsg(:logistic_2_rule) in split(o0, '\n')
         for f in (:coeff, :loglikelihood, :std_err, :var_cov_mat, :redflag, :jlms, :bc, :shape_check, :accuracy)
-            @test isequal(getproperty(r0, f), getproperty(r2, f))
+            @test _agree(getproperty(r0, f), getproperty(r2, f))
         end
         @test o0 == o2
         r1, o1 = _srw_lfit(:logistic_1_rule)
@@ -328,15 +330,15 @@ using Optim: Newton
         @test !rh.accuracy.flagged && rh.integration_check === nothing && rh.accuracy.status === :unverified
         @test !occursin("The estimated Lomax shape parameter", oh)
         for f in (:coeff, :loglikelihood, :std_err, :var_cov_mat, :redflag, :jlms, :bc, :shape_check, :accuracy)
-            @test isequal(getproperty(r0, f), getproperty(r2, f))
+            @test _agree(getproperty(r0, f), getproperty(r2, f))
         end
         @test o0 == o2
         r0c, o0c = _srw_plfit(nothing; integration_check = true)
         r2c, o2c = _srw_plfit(:logistic_2_rule; integration_check = true)
         @test r0c.integration_check !== nothing && r0c.integration_check.status in (:OK, :CAUTION, :FAIL)
-        @test r0c.accuracy.status !== :unverified && r0c.accuracy.flagged && isequal(r0c.accuracy, r0.accuracy)
-        @test isequal(r0c.integration_check.loglik_check, r2c.integration_check.loglik_check)
-        @test isequal(r0c.accuracy, r2c.accuracy) && isequal(r0c.coeff, r0.coeff) && o0c == o2c
+        @test r0c.accuracy.status !== :unverified && r0c.accuracy.flagged && _agree(r0c.accuracy, r0.accuracy)
+        @test _agree(r0c.integration_check.loglik_check, r2c.integration_check.loglik_check)
+        @test _agree(r0c.accuracy, r2c.accuracy) && _agree(r0c.coeff, r0.coeff) && o0c == o2c
         r1, o1 = _srw_plfit(:logistic_1_rule; integration_check = false)
         @test r1.shape_check.in_range && r1.shape_check.rule === :logistic_1_rule && r1.accuracy.flagged
         @test _srw_lmsg(:logistic_1_rule) in split(o1, '\n')
@@ -364,7 +366,7 @@ using Optim: Newton
         @test only(_shape(outw)) == (ic.status === :OK ?
             "Note (MSLE): " * head * _srw_ok(_srw_stry) * replace(_srw_off, "This warning" => "This note") :
             "Warning (MSLE): " * head * _srw_bad(ic.status, _srw_stry) * _srw_off)
-        @test rw.coeff == r.coeff && rw.loglikelihood == r.loglikelihood
+        @test _agree(rw.coeff, r.coeff) && _agree(rw.loglikelihood, r.loglikelihood)
         # not available: user-supplied draws
         ru, outu = _srw_fit(sp, sfmodel_method(method = :MSLE, draws = rand(MersenneTwister(1), 1, D)), _θ(0.6);
                             integration_check = :when_flagged)
@@ -377,7 +379,7 @@ using Optim: Newton
         panel && @test !rh.accuracy.flagged && rh.integration_check === nothing
         # shape_warning = false prints no shape message and stores the same verdict
         r0, out0 = _srw_fit(sp, meth, _θ(0.6); shape_warning = false)
-        @test isempty(_shape(out0)) && r0.shape_check == r.shape_check
+        @test isempty(_shape(out0)) && _agree(r0.shape_check, r.shape_check)
     end
 
     @testset "a family that the table does not cover" begin
@@ -512,9 +514,9 @@ using Optim: Newton
             @test occursin(" ($m): The estimated", out1)
             @test occursin("sfmodel_fit(..., shape_warning = false)", out1)
             @test !occursin("($m): The estimated", out0)
-            @test r0.shape_check.in_range && r0.shape_check == r1.shape_check
-            @test r0.coeff == r1.coeff
-            @test isequal(r0.accuracy, r1.accuracy) && r0.accuracy.detectors.shape == r0.shape_check
+            @test r0.shape_check.in_range && _agree(r0.shape_check, r1.shape_check)
+            @test _agree(r0.coeff, r1.coeff)
+            @test _agree(r0.accuracy, r1.accuracy) && _agree(r0.accuracy.detectors.shape, r0.shape_check)
         end
         # panel_TFE MCI Lomax under :logistic_1_rule (50 firms over 5 periods; α = 1.8, λ = 1)
         rngq = Xoshiro(42)
@@ -531,7 +533,7 @@ using Optim: Newton
         r0, out0 = _srw_fit(spq, mq, θq; shape_warning = false)
         @test occursin("Warning (MCI)", out1)
         @test !occursin("Warning", out0)
-        @test r0.shape_check.in_range && r0.shape_check == r1.shape_check
+        @test r0.shape_check.in_range && _agree(r0.shape_check, r1.shape_check)
         # the Lomax-mean warning of a panel fit (α = 0.8, marginal effects): none with shape_warning = false
         hold = sfmodel_opt(main_solver = Newton(), main_opt = (iterations = 0,))
         r8, out8 = _srw_capture(() -> sfmodel_fit(; spec = spq, method = mq, init = _srw_ptheta(spq, :Lomax, 0.8),

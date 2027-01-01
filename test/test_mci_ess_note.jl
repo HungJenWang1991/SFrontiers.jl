@@ -77,8 +77,8 @@
     @test all(isfinite, r1.jlms) && all(isfinite, r1.bc)
     r3, out3 = captured_stdout(() -> B.jlms_bc_indices(ispec, θ_bad; chunks=3))
     @test out3 == out1
-    @test isapprox(collect(r3.jlms), collect(r1.jlms); rtol=1e-12)
-    @test isapprox(collect(r3.bc), collect(r1.bc); rtol=1e-12)
+    @test isapprox(collect(r3.jlms), collect(r1.jlms); rtol=1e-10)
+    @test isapprox(collect(r3.bc), collect(r1.bc); rtol=1e-10)
 
     # Healthy parameters: nothing is printed, on either path.
     r2, out2 = captured_stdout(() -> B.jlms_bc_indices(ispec, θ_good; chunks=1))

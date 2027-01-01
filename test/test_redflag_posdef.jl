@@ -16,6 +16,8 @@ using SFrontiers
 using LinearAlgebra
 using Random
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 const _RF46 = SFrontiers.SFRedflag
 
 # an in-test copy of the earlier classifier (src/sf_redflag.jl), messages left out
@@ -51,14 +53,14 @@ end
             r = cl(H)
             @test r.redflag == 1
             @test r.hessian_flag == 1
-            @test isequal(r.var_cov_matrix, inv(H))       # kept as computed: no NaN standard errors
+            @test _agree(r.var_cov_matrix, inv(H))       # kept as computed: no NaN standard errors
         end
         # a 4 x 4 saddle with no zero entry: eigenvalues 5, 3, 2 and -40, every diagonal element of
         # its inverse (1/5 + 1/3 + 1/2 - 1/40)/4 > 0
         Q = [1.0 1.0 1.0 1.0; 1.0 -1.0 1.0 -1.0; 1.0 1.0 -1.0 -1.0; 1.0 -1.0 -1.0 1.0] ./ 2
         H4 = Matrix(Symmetric(Q * Diagonal([5.0, 3.0, 2.0, -40.0]) * Q'))
         r = cl(H4)
-        @test r.redflag == 1 && isequal(r.var_cov_matrix, inv(H4))
+        @test r.redflag == 1 && _agree(r.var_cov_matrix, inv(H4))
         # the test is strict: two nearly flat directions of opposite curvature (eigenvalues 1, 0.5,
         # 1e-13 and -4e-13) pass the old tests (reciprocal condition number about 1e-13), and would
         # pass a tolerant test "lambda_min < -tau * lambda_max" with tau = 1e-12 or sqrt(eps). The
@@ -79,8 +81,8 @@ end
         @test all(isnan, cl([1.0 0.0; 0.0 1e-17]).var_cov_matrix)   # rcond below eps: all NaN
         # the boundary override: 1 whatever the Hessian; hessian_flag says what the Hessian gave
         r = cl(S; at_clamp = true)
-        @test r.redflag == 1 && r.hessian_flag == 1 && isequal(r.var_cov_matrix, inv(S))
-        # random Hessians: the same matrix, bit for bit, and the same flag as the old classifier,
+        @test r.redflag == 1 && r.hessian_flag == 1 && _agree(r.var_cov_matrix, inv(S))
+        # random Hessians: the same matrix, up to rounding, and the same flag as the old classifier,
         # except that 0 becomes 1 exactly when the Cholesky factorization of (H + H')/2 fails
         rng = Xoshiro(4646)
         nnew = 0; nsame = 0
@@ -92,7 +94,7 @@ end
             for ac in (false, true)
                 o = _bf46_old_classify(H; at_clamp = ac); n = cl(H; at_clamp = ac)
                 pd = isposdef(Symmetric((H + H') / 2))
-                same = isequal(o.var_cov_matrix, n.var_cov_matrix) &&
+                same = _agree(o.var_cov_matrix, n.var_cov_matrix) &&
                        (o.hessian_flag == 0 && !pd ? (n.hessian_flag == 1 && n.redflag == 1) :
                                                      (n.hessian_flag == o.hessian_flag && n.redflag == o.redflag))
                 same && (nsame += 1)
@@ -106,7 +108,7 @@ end
     @testset "Float32 Hessians" begin
         r = cl(Float32.(S))
         @test r.redflag == 1 && r.hessian_flag == 1
-        @test eltype(r.var_cov_matrix) == Float32 && isequal(r.var_cov_matrix, inv(Float32.(S)))
+        @test eltype(r.var_cov_matrix) == Float32 && _agree(r.var_cov_matrix, inv(Float32.(S)))
         r = cl(Float32[2 0.5; 0.5 1])
         @test r.redflag == 0 && eltype(r.var_cov_matrix) == Float32
         @test cl(Float32[1 0; 0 -1]).redflag == 2

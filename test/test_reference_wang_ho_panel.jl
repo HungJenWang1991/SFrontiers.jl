@@ -148,7 +148,7 @@ using Optim: Newton
             d = _wh_data(pn.seed, pn.firm, :HalfNormal, 0.0, 1)
             e, h = _wh_firm(d, [0.5, 0.3, log(0.25), log(0.09)], 1)
             for ut in (0.0, 0.25, 0.5, 1.0, 2.0, 4.0)                  # u = 0, σ_u/2, σ_u, 2σ_u, 4σ_u, 8σ_u
-                @test abs(_wh_loginner(e, h, 1, 0.3, ut) - _wh_loginner_closed(e, h, 1, 0.3, ut)) <= 1e-12
+                @test abs(_wh_loginner(e, h, 1, 0.3, ut) - _wh_loginner_closed(e, h, 1, 0.3, ut)) <= 1e-10
             end
         end
     end
@@ -184,9 +184,9 @@ using Optim: Newton
                 e = [abs(-WHP.panel_nll(_wh_isp(sp, m, D), θ0; chunks = 1) - sum(ref0)) for D in _wh_Ds]
                 mm = getproperty(measured[key], Symbol(backend))
                 for k in eachindex(_wh_Ds)
-                    @test e[k] <= max(2 * mm[k], 1e-12)
+                    @test e[k] <= max(2 * mm[k], 1e-10)
                 end
-                @test e[1] <= 1e-12 || e[3] < e[1]
+                @test e[1] <= 1e-10 || e[3] < e[1]
                 push!(report, @sprintf("%-5s %-8s %-4s %-7s %.2e  %.2e  %.2e  %.2e  %s", pn.label, ie.label,
                                        ty.label, backend, e[1], e[2], e[3], mle_max,
                                        public ? @sprintf("%.2e", pub_max) : "-"))

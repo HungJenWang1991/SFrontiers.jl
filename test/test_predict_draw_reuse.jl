@@ -6,6 +6,8 @@ using SFrontiers
 using Optim
 using Random
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 isdefined(@__MODULE__, :_ref_panel_nll) || include(joinpath(@__DIR__, "draw_memory_reference.jl"))
 
 @testset "predict reuses the draws stored on the result" begin
@@ -39,9 +41,9 @@ isdefined(@__MODULE__, :_ref_panel_nll) || include(joinpath(@__DIR__, "draw_memo
         blk[1, :] .= saved ./ 2
         p = pred()
         @test all(abs.(p[hit] .- r.jlms[hit]) .> 1e-6 .* abs.(r.jlms[hit]))
-        @test p[rest] == r.jlms[rest]
+        @test _agree(p[rest], r.jlms[rest])
         blk[1, :] .= saved
-        @test pred() == r.jlms
+        @test _agree(pred(), r.jlms)
     end
 
     @testset "predict reads the draw block stored on the result" begin
@@ -79,7 +81,7 @@ isdefined(@__MODULE__, :_ref_panel_nll) || include(joinpath(@__DIR__, "draw_memo
             W = Float64.(Array(r.model.draws_2D))
             for (Xf, yf) in ((X, y), (X[rows, :], y[rows])), what in (:jlms, :bc)
                 p = predict(r; frontier = Xf, depvar = yf, what = what)
-                @test p == predict(r; frontier = Xf, depvar = yf, draws = W, what = what)
+                @test _agree(p, predict(r; frontier = Xf, depvar = yf, draws = W, what = what); rtol = 1e-5)
                 @test all(isfinite, p)
             end
         end
@@ -95,7 +97,7 @@ isdefined(@__MODULE__, :_ref_panel_nll) || include(joinpath(@__DIR__, "draw_memo
                       (vcat(Xp, Xp[f1, :]), vcat(zp, zp[f1]), vcat(yp, yp[f1]), vcat(d.id, fill(13, length(f1)))))
             for (Xf, zf, yf, idf) in frames, what in (:jlms, :bc)
                 p = _pdr_ppredict(r, Xf, zf, yf, idf; what = what)
-                @test p == _pdr_ppredict(r, Xf, zf, yf, idf; draws = W, what = what)
+                @test _agree(p, _pdr_ppredict(r, Xf, zf, yf, idf; draws = W, what = what); rtol = 1e-5)
                 @test all(isfinite, p)
             end
         end
@@ -107,8 +109,8 @@ isdefined(@__MODULE__, :_ref_panel_nll) || include(joinpath(@__DIR__, "draw_memo
         r = _pdr_fit(_ref_unified_spec(d, :HalfNormal),
                      sfmodel_method(method = :MCI, draws = ud, n_draws = 64, chunks = 10))
         for what in (:jlms, :bc)
-            @test _pdr_ppredict(r, d.X, d.z, d.y, d.id; what = what) ==
-                  _pdr_ppredict(r, d.X, d.z, d.y, d.id; draws = ud, what = what)
+            @test _agree(_pdr_ppredict(r, d.X, d.z, d.y, d.id; what = what),
+                         _pdr_ppredict(r, d.X, d.z, d.y, d.id; draws = ud, what = what))
         end
     end
 

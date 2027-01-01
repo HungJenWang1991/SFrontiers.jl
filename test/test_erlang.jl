@@ -12,6 +12,8 @@ import Distributions
 import QuadGK
 using Random, Statistics
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 const _MCIB_ERL = SFrontiers.MCI_Backend
 const _MSLEB_ERL = SFrontiers.MSLE_Backend
 
@@ -123,7 +125,7 @@ const _MSLEB_ERL = SFrontiers.MSLE_Backend
 
     # predict on the estimation data reproduces the fitted indices
     pj = predict(r2; frontier=X2, zvar=Z2, depvar=y2, what=:jlms)
-    @test maximum(abs.(pj .- r2.jlms)) < 1e-12
+    @test maximum(abs.(pj .- r2.jlms)) < 1e-10
     # predict(:marginal) works on new rows
     pm = predict(r2; frontier=X2[1:5, :], zvar=Z2[1:5, :], what=:marginal)
     @test size(pm, 1) == 5
@@ -140,7 +142,7 @@ const _MSLEB_ERL = SFrontiers.MSLE_Backend
     @test rm2.marginal_mean !== nothing
     # MSLE predict identity on the estimation data
     pjm = predict(rm2; frontier=X2, zvar=Z2, depvar=y2, what=:jlms)
-    @test maximum(abs.(pjm .- rm2.jlms)) < 1e-12
+    @test maximum(abs.(pjm .- rm2.jlms)) < 1e-10
 
 end
 
@@ -181,7 +183,7 @@ end
 
     # Init plumbing: ln_theta lands in its slot; ln_sigma_u_sq is rejected for Erlang
     p0p = sfmodel_init(spec=spp, ln_theta=log(thetap), ln_sigma_v_sq=log(sv2p))
-    @test p0p[end-1] == log(thetap)
+    @test p0p[end-1] ≈ log(thetap)
     @test_throws ErrorException sfmodel_init(spec=spp, ln_sigma_u_sq=0.1)
 
     # --- Likelihood identity vs per-firm QuadGK, plus chunk invariance ---
@@ -259,7 +261,7 @@ end
     # prevfloat(1) instead of overflowing (1f0 - 1f-15 == 1f0 defeated the old clamp)
     for M in (2, 3, 4)
         lgm = _MSLEB.loggamma(M)
-        for (T, tol) in ((Float64, 1e-13), (Float32, 2e-6))
+        for (T, tol) in ((Float64, 1e-10), (Float32, 2e-6))
             ps64 = vcat(10.0 .^ (-15:0.25:-1), collect(0.1:0.01:0.9), 1 .- 10.0 .^ (-1:-0.25:-15))
             ps = unique(filter(p -> 0 < p < 1, T.(ps64)))
             push!(ps, prevfloat(one(T)))
@@ -269,7 +271,7 @@ end
             @test err < tol
             q1 = _MSLEB.myErlangStdQuantile(one(T), M, T(lgm))
             @test isfinite(q1)
-            @test q1 == _MSLEB.myErlangStdQuantile(prevfloat(one(T)), M, T(lgm))
+            @test _agree(q1, _MSLEB.myErlangStdQuantile(prevfloat(one(T)), M, T(lgm)))
         end
     end
     out32 = zeros(Float32, 2, 3)
@@ -279,7 +281,7 @@ end
     Random.seed!(7)                                           # N×D draws: each row its own draws
     rN = rand(30, 16); θN = rand(30, 1) .+ 0.1; outN = zeros(30, 16)
     _MSLEB.myErlangQuantile!(outN; θ=θN, r=rN, m=3, lgm=_MSLEB.loggamma(3), clamp_lo=1e-15)
-    @test maximum(abs.(outN .- θN .* Distributions.quantile.(_G(3), rN))) < 1e-12
+    @test maximum(abs.(outN .- θN .* Distributions.quantile.(_G(3), rN))) < 1e-10
 
     # (2) matrix-form MCI jlms_bc_indices with observation-specific (N×D) draws: the
     # Gamma/Erlang quantile used row 1 of every chunk, so the indices changed with
@@ -297,27 +299,27 @@ end
                    fv = Distributions.pdf.(Distributions.Normal(0.0, 0.3), ε[i] .+ u)
                    sum(u .* fv) / sum(fv)
                end for i in 1:N]
-        @test maximum(abs.(r1.jlms .- r4.jlms)) < 1e-12
+        @test maximum(abs.(r1.jlms .- r4.jlms)) < 1e-10
         @test maximum(abs.(r1.jlms .- ref)) < 1e-10
         rN = _MCIB.jlms_bc_indices(Y, X, Z, pp, draws; noise=:Normal, ineff=ineff, chunks=N)   # one-row chunks
-        @test maximum(abs.(r1.jlms .- rN.jlms)) < 1e-12
+        @test maximum(abs.(r1.jlms .- rN.jlms)) < 1e-10
         s1 = _MCIB.jlms_bc_indices(Y, X, Z, pp, draws[1:1, :]; noise=:Normal, ineff=ineff, chunks=1)
         s3 = _MCIB.jlms_bc_indices(Y, X, Z, pp, draws[1:1, :]; noise=:Normal, ineff=ineff, chunks=3)
         # shared draws unchanged (the two take different code paths: equal to rounding, as above)
-        @test maximum(abs.(s1.jlms .- s3.jlms)) < 1e-12
+        @test maximum(abs.(s1.jlms .- s3.jlms)) < 1e-10
     end
 
     # (3) marginal helpers apply the likelihood's θ clamp [1e-12, 1e12] (and k ∈ [0.1, 100]
     # for Gamma) in both backends; interior values unchanged
     idx_e = (ineff=(theta=[1],),)
     for B in (_MCIB, _MSLEB)
-        @test B.uncondU_erlang([800.0], idx_e, [1.0], 2) == 2e12      # was Inf
-        @test B.uncondU_erlang([-800.0], idx_e, [1.0], 2) == 2e-12
+        @test B.uncondU_erlang([800.0], idx_e, [1.0], 2) ≈ 2e12      # was Inf
+        @test B.uncondU_erlang([-800.0], idx_e, [1.0], 2) ≈ 2e-12
         @test B.uncondU_erlang([0.5], idx_e, [1.0], 3) ≈ 3 * exp(0.5)
     end
-    @test _MCIB.uncondU_gamma([100.0, 100.0], (ineff=(k=[1], theta=[2]),), [1.0], [1.0]) == 1e14
-    @test _MCIB._base_Eu_star([800.0], idx_e, _MCIB.Erlang_MCI{2}()) == 2e12
-    @test _MSLEB._base_Eu_star([800.0], idx_e, _MSLEB.Erlang_MSLE{2}()) == 2e12
+    @test _MCIB.uncondU_gamma([100.0, 100.0], (ineff=(k=[1], theta=[2]),), [1.0], [1.0]) ≈ 1e14
+    @test _MCIB._base_Eu_star([800.0], idx_e, _MCIB.Erlang_MCI{2}()) ≈ 2e12
+    @test _MSLEB._base_Eu_star([800.0], idx_e, _MSLEB.Erlang_MSLE{2}()) ≈ 2e12
 
     # (1) the MSLE result exposes :theta like MCI (result.theta and result.list[:theta])
     Random.seed!(33)

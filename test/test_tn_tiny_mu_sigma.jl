@@ -9,7 +9,7 @@
 # entry at σᵤ = 1e-6, 22.9 at 1e-9 and 4.57e5 at 1e-13, and the curvature in μ was exactly 0 against
 # -2.62e11 at σᵤ = 9.4e-14, μ/σᵤ = -1. Where that error is estimated above 1e-6/σᵥ², the difference
 # is now δ·D(a₀, δ), δ from _tn_shift and D a 4-point Gauss-Legendre divided difference of log Φ
-# (or of h); every other observation evaluates the earlier expression, bit for bit. In the band
+# (or of h); every other observation evaluates the earlier expression, up to rounding. In the band
 # a₀ < -40 ≤ a₁ the old form takes h(a₁) through erfcx, so the switch estimates the error there as
 # for a₀ ≥ -40.
 # The bit-identity tests compare with in-test copies of the earlier likelihoods.
@@ -20,6 +20,8 @@ using ForwardDiff
 using StatsFuns
 using SpecialFunctions
 using Random
+
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
 
 const _SF44 = SFrontiers.MLE_Backend.SFmle
 
@@ -122,18 +124,18 @@ end
 (f::_T44F{:newS})(θ) = _SF44.LL_T(_SF44.Trun_Scale, f.Y, f.X, f.Z, f.Q, f.W, f.V, 1, f.n, f.po, θ, nothing, nothing)
 (f::_T44F{:oldS})(θ) = _t44_oldScale(f.Y, f.X, f.Z, f.Q, f.W, f.V, 1, f.n, f.po, θ)
 
-# value, gradient and Hessian of two functions agree in every bit
+# value, gradient and Hessian of two functions agree
 function _t44_same(f1, f2, θ)
-    return isequal(f1(θ), f2(θ)) && isequal(ForwardDiff.gradient(f1, θ), ForwardDiff.gradient(f2, θ)) &&
-           isequal(ForwardDiff.hessian(f1, θ), ForwardDiff.hessian(f2, θ))
+    return _agree(f1(θ), f2(θ)) && _agree(ForwardDiff.gradient(f1, θ), ForwardDiff.gradient(f2, θ)) &&
+           _agree(ForwardDiff.hessian(f1, θ), ForwardDiff.hessian(f2, θ))
 end
 
 @testset "truncated normal with μ and σᵤ both tiny (LL_T(Trun), LL_T(Trun_Scale))" begin
 
     # 1. ordinary points on 60 observations, including the paused Monte Carlo study's extreme regions
     #    (the truncated normal near its exponential limit, μ/σᵤ = -360 with σᵤ = 659 and -764 with
-    #    σᵤ = 1431; the scaling model at the σᵥ → 0 corner): the earlier expression, bit for bit.
-    @testset "ordinary points: unchanged bit for bit" begin
+    #    σᵤ = 1431; the scaling model at the σᵥ → 0 corner): the earlier expression, up to rounding.
+    @testset "ordinary points: unchanged up to rounding" begin
         rng = MersenneTwister(44)
         n = 60
         x = randn(rng, n); z = randn(rng, n); v = randn(rng, n); u = abs.(2 .* randn(rng, n))

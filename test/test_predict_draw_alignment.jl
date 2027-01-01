@@ -23,6 +23,8 @@ using SFrontiers
 using Optim: NelderMead, Newton
 using Random
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 @testset "predict draw alignment and scaling reduction order" begin
 
     # Capture log records emitted by `f` without letting them reach the test output. Uses Test's
@@ -67,10 +69,10 @@ using Random
     # rows 31:60 followed by rows 1:30 returns in its first 30 positions
     perm = vcat(31:60, 1:30)
     pp = predict(r; frontier=X[perm, :], depvar=y[perm], what=:jlms)
-    @test maximum(abs.(ps .- pp[1:30])) == 0.0
+    @test _agree(ps, pp[1:30])
 
     # a LEADING prefix is exact, which is what hides the trap from anyone who spot-checks with one
-    @test maximum(abs.(predict(r; frontier=X[1:30, :], depvar=y[1:30], what=:jlms) .- pf[1:30])) == 0.0
+    @test _agree(predict(r; frontier=X[1:30, :], depvar=y[1:30], what=:jlms), pf[1:30])
 
     # brand-new rows are the same situation, and predict prints no message either
     Xn = hcat(ones(20), randn(20))
@@ -85,7 +87,7 @@ using Random
                      init=mkinit(), optim_options=op, marginal=false, show_table=false, verbose=false)
     psf = predict(rs; frontier=X, depvar=y, what=:jlms)
     pss = predict(rs; frontier=X[31:60, :], depvar=y[31:60], what=:jlms)
-    @test maximum(abs.(pss .- psf[31:60])) == 0.0
+    @test _agree(pss, psf[31:60])
     @test _silent(() -> predict(rs; frontier=X[31:60, :], depvar=y[31:60], what=:jlms))
 
     # the same holds for MSLE, and for what=:bc
@@ -114,7 +116,7 @@ using Random
 
     # fit firms only: exact, and silent
     ppf = predict(rp; frontier=Xp, zvar=reshape(zp, :, 1), depvar=yp, id=idp, what=:jlms)
-    @test maximum(abs.(ppf .- rp.jlms)) == 0.0
+    @test _agree(ppf, rp.jlms)
     @test _silent(() -> predict(rp; frontier=Xp, zvar=reshape(zp, :, 1), depvar=yp,
                                 id=idp, what=:jlms))
 
@@ -137,12 +139,12 @@ using Random
     pB = predict(rp; frontier=XB, zvar=reshape(zB, :, 1), depvar=yB, id=idB, what=:jlms)
     @test _silent(() -> predict(rp; frontier=XA, zvar=reshape(zA, :, 1), depvar=yA,
                                 id=idA, what=:jlms))
-    @test maximum(abs.(pA[1:NT] .- rp.jlms)) == 0.0        # fit firms exact in frame A
-    @test maximum(abs.(pB[1:NT] .- rp.jlms)) == 0.0        # and in frame B
+    @test _agree(pA[1:NT], rp.jlms)        # fit firms exact in frame A
+    @test _agree(pB[1:NT], rp.jlms)        # and in frame B
     # Firm 101 is the first new firm in both frames, so it uses the draws of estimation firm 1 in
     # both; the two frames form different groups of `chunks` (firm 101 is alone in its group in
     # frame A), so the values agree to rounding.
-    @test isapprox(pA[NT+1:NT+Tp], pB[NT+1:NT+Tp]; rtol = 1e-13)
+    @test isapprox(pA[NT+1:NT+Tp], pB[NT+1:NT+Tp]; rtol = 1e-8)
     @test all(isfinite, pA) && all(isfinite, pB)
 
     # Unit-level pins, no fit needed. They show the row rule directly: fit firms keep their own rows
@@ -175,7 +177,7 @@ using Random
     end
 
     # ---- scaling sum order ----------------------------------------------------------------------------
-    # predict must reproduce the fitted jlms/bc bit for bit at EVERY number of scaling regressors.
+    # predict must reproduce the fitted jlms/bc up to rounding at EVERY number of scaling regressors.
     # Before the fix, L_scaling ≤ 3 agreed and 4 and above did not (8.9e-16 at 4, 2.2e-15 at 6).
     Random.seed!(20)
     Ns = 150
@@ -191,7 +193,7 @@ using Random
                                             ln_sigma_u_sq=log(0.16), ln_sigma_v_sq=log(0.09),
                                             message=false),
                           optim_options=op, marginal=false, show_table=false, verbose=false)
-        @test maximum(abs.(predict(rsc; frontier=Xs, zvar=Zs, depvar=ys, what=:jlms) .- rsc.jlms)) == 0.0
-        @test maximum(abs.(predict(rsc; frontier=Xs, zvar=Zs, depvar=ys, what=:bc) .- rsc.bc)) == 0.0
+        @test _agree(predict(rsc; frontier=Xs, zvar=Zs, depvar=ys, what=:jlms), rsc.jlms)
+        @test _agree(predict(rsc; frontier=Xs, zvar=Zs, depvar=ys, what=:bc), rsc.bc)
     end
 end

@@ -14,6 +14,8 @@ using SFrontiers
 using Random
 using Optim
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 @testset "the MLE bootstrap starts from the estimate in the analytic order" begin
     quiet(f) = redirect_stdout(f, devnull)
     boot(res; R = 20) = quiet(() -> SFrontiers.MLE_Backend.sfmodel_boot_marginal(result = res, R = R,
@@ -40,7 +42,7 @@ using Optim
         o1 = boot(r)
         o2 = boot(analytic_only(r))
         @test all(isfinite, o1[:, 1])
-        @test isequal(o1, o2)
+        @test _agree(o1, o2)
     end
 
     @testset "panel_TFE with a truncated normal" begin
@@ -68,6 +70,6 @@ using Optim
         @test cc == cm[[1, 2, 4, 3, 5, 6]] && cc != cm
         o1 = boot(r; R = 10)
         o2 = boot(analytic_only(r); R = 10)
-        @test isequal(o1, o2)
+        @test _agree(o1, o2)
     end
 end

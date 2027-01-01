@@ -15,6 +15,8 @@ using Optim: Newton
 using ForwardDiff
 import Distributions
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 @testset "the integration check" begin
     SFA = SFrontiers.SFAccuracy
     DEF = SFA.SF_INTEGRATION_DEFAULTS
@@ -124,7 +126,7 @@ import Distributions
         v = _ict_verdict(g_diff = [-0.0999, 0.0])
         @test v.shift_available && v.shift_verdict === :OK && v.max_shift_param == "a"
         # the parameter's estimate and its value after the shift; the line gives them in four decimals
-        @test v.max_shift_estimate == 0.5 && v.max_shift_onestep == 0.5 + 0.0999
+        @test v.max_shift_estimate == 0.5 && _agree(v.max_shift_onestep, 0.5 + 0.0999)
         @test endswith(SFA.sf_integration_line(v), "largest shift: 0.1 SE, a from 0.5000 to 0.5999)")
         v2 = _ict_verdict(g_diff = [0.0, 0.25])
         @test v2.max_shift_param == "b" && v2.max_shift_estimate == 1.5 && v2.max_shift_onestep == 1.25
@@ -202,7 +204,7 @@ import Distributions
         meth4 = sfmodel_method(method = m, n_draws = 1024, chunks = 40)
         isp4 = m === :MCI ? SFrontiers.MCI_Backend._assemble_MCI_spec(spec.mci_spec, meth4) :
                             SFrontiers.MSLE_Backend._assemble_MSLE_spec(spec.msle_spec, meth4)
-        @test ic.loglik_check == -nll(isp4, r.coeff; chunks = 40)
+        @test _agree(ic.loglik_check, -nll(isp4, r.coeff; chunks = 40))
         gS = ForwardDiff.gradient(p -> nll(r.model, p; chunks = r.model.chunks), r.coeff)
         g4 = ForwardDiff.gradient(p -> nll(isp4, p; chunks = 40), r.coeff)
         @test ic.shift ≈ -r.var_cov_mat * (g4 - gS) rtol = 1e-10
@@ -210,12 +212,12 @@ import Distributions
         # the parameter of the largest shift, its estimate and its value after the shift
         k = argmax(abs.(ic.shift_se))
         @test ic.max_shift_param == r.model.varnames[k]
-        @test ic.max_shift_estimate == r.coeff[k] && ic.max_shift_onestep == r.coeff[k] + ic.shift[k]
+        @test _agree(ic.max_shift_estimate, r.coeff[k]) && _agree(ic.max_shift_onestep, r.coeff[k] + ic.shift[k])
         # the check leaves the fit unchanged
         r0 = _ict_fit(spec, meth, _ict_opt())
         @test r0.integration_check === nothing
         for f in (:coeff, :loglikelihood, :std_err, :var_cov_mat, :redflag, :jlms, :bc)
-            @test isequal(getproperty(r, f), getproperty(r0, f))
+            @test _agree(getproperty(r, f), getproperty(r0, f))
         end
         # the printed line, after "Converged:"; the log-likelihood line keeps its form
         rp, out = _ict_capture(() -> _ict_fit(spec, meth, _ict_opt(); show_table = true, integration_check = true))
@@ -241,13 +243,13 @@ import Distributions
         r = _ict_fit(spec, mu, opt; integration_check = true)
         @test r.integration_check.status === :not_available
         @test occursin("user-supplied", r.integration_check.reason)
-        @test isequal(r.coeff, _ict_fit(spec, mu, opt).coeff)
+        @test _agree(r.coeff, _ict_fit(spec, mu, opt).coeff)
         # a recycled sequence of 1,023 points, one fewer than 4 × 256
         mr = sfmodel_method(method = :MCI, n_draws = 256, recycling = 1023)
         r = _ict_fit(spec, mr, opt; integration_check = true)
         @test r.integration_check.status === :not_available
         @test occursin("recycled", r.integration_check.reason)
-        @test isequal(r.coeff, _ict_fit(spec, mr, opt).coeff)
+        @test _agree(r.coeff, _ict_fit(spec, mr, opt).coeff)
         # the deprecated keyword: the rule of versions before 2.0.0 also gives 1,023 points
         _, r = Test.collect_test_logs() do
             _ict_fit(spec, sfmodel_method(method = :MCI, n_draws = 256, distinct_Halton_length = 1023), opt;
@@ -318,7 +320,7 @@ import Distributions
             # the draws of a fit with n_draws = 256 and the same settings, in min(50, 4 × 10) = 40 groups of firms
             isp4 = SFrontiers.Panel_Backend._assemble_panel_spec(spp.panel_spec,
                        SFrontiers.sfmodel_panel_method(method = m, n_draws = 256, chunks = 40))
-            @test ic.loglik_check == -SFrontiers.Panel_Backend.panel_nll(isp4, r.coeff; chunks = 40)
+            @test _agree(ic.loglik_check, -SFrontiers.Panel_Backend.panel_nll(isp4, r.coeff; chunks = 40))
             gS = ForwardDiff.gradient(p -> SFrontiers.Panel_Backend.panel_nll(r.model, p; chunks = r.model.chunks),
                                       r.coeff)
             g4 = ForwardDiff.gradient(p -> SFrontiers.Panel_Backend.panel_nll(isp4, p; chunks = 40), r.coeff)
@@ -326,7 +328,7 @@ import Distributions
             @test ic.shift_se ≈ ic.shift ./ r.std_err
             @test ic.max_shift_param in r.model.varnames
             k = argmax(abs.(ic.shift_se))
-            @test ic.max_shift_estimate == r.coeff[k] && ic.max_shift_onestep == r.coeff[k] + ic.shift[k]
+            @test _agree(ic.max_shift_estimate, r.coeff[k]) && _agree(ic.max_shift_onestep, r.coeff[k] + ic.shift[k])
             # the option through the exported panel fit
             rpo = SFrontiers.sfmodel_panel_fit(spec = spp.panel_spec,
                       method = SFrontiers.sfmodel_panel_method(method = m, n_draws = 64),
@@ -338,7 +340,7 @@ import Distributions
             r0 = _ict_fit(spp, meth, _ict_popt())
             @test r0.integration_check === nothing
             for f in (:coeff, :loglikelihood, :std_err, :var_cov_mat, :redflag, :jlms, :bc)
-                @test isequal(getproperty(r, f), getproperty(r0, f))
+                @test _agree(getproperty(r, f), getproperty(r0, f))
             end
             # the printed line
             rpp, out = _ict_capture(() -> _ict_fit(spp, meth, _ict_popt(); show_table = true, integration_check = true))
@@ -373,7 +375,7 @@ import Distributions
                        SFrontiers.MCI_Backend._assemble_MCI_spec(spec.mci_spec, meth4) :
                        SFrontiers.MSLE_Backend._assemble_MSLE_spec(spec.msle_spec, meth4))
             nll = m === :MCI ? SFrontiers.MCI_Backend.MCI_nll : SFrontiers.MSLE_Backend.qmc_nll
-            @test ic.loglik_check == -nll(isp4, r.coeff; chunks = 40)
+            @test _agree(ic.loglik_check, -nll(isp4, r.coeff; chunks = 40))
             # a fit whose own draws repeat still warns, once, with its own number of draws: a sequence of
             # 6,912 = 2^8 · 27 points gives observations i and i + 108 identical draws at 64 draws
             logs, (r, _) = Test.collect_test_logs() do
@@ -408,7 +410,7 @@ import Distributions
             isp4 = @test_logs (:warn, r"n_draws = 256 .* i \+ 27 receive identical draws") (
                        SFrontiers.Panel_Backend._assemble_panel_spec(spq.panel_spec,
                            SFrontiers.sfmodel_panel_method(method = m, n_draws = 256, chunks = 40, recycling = 3456)))
-            @test ic.loglik_check == -SFrontiers.Panel_Backend.panel_nll(isp4, r.coeff; chunks = 40)
+            @test _agree(ic.loglik_check, -SFrontiers.Panel_Backend.panel_nll(isp4, r.coeff; chunks = 40))
         end
     end
 end

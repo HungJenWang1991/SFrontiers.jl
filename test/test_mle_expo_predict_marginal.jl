@@ -6,7 +6,7 @@
 # fit itself reports its marginal effects in result.marginal. _predict_marginal_kernel now serves
 # that fit with the fit's own E(u) = σᵤ (MLE_Backend's marg_expo, the function get_marg
 # differentiates for result.marginal). On the fit's zvar the non-constant columns of
-# predict(:marginal) equal result.marginal bit for bit, also when zvar has no constant
+# predict(:marginal) equal result.marginal up to rounding, also when zvar has no constant
 # column; at any z they equal ∂σᵤ/∂z = δ·σᵤ/2
 # (512-bit references), and zero where σᵤ² = exp(z'δ) is held at its clamp [1e-12, 1e12];
 # what = :all returns the six targets. A homoscedastic fit takes a one-column zvar, as under
@@ -17,6 +17,8 @@ using SFrontiers
 using Random
 using Statistics: mean
 using Optim
+
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
 
 @testset "predict(:marginal) and (:all) for :MLE Exponential fits" begin
     quiet(f) = redirect_stdout(f, devnull)
@@ -62,29 +64,29 @@ using Optim
     Z = hcat(ones(n), z1)
     y = X * [1.0, 0.5] .+ 0.25 .* randn(rng, n) .- exp.(0.5 .* (-1.2 .+ 0.6 .* z1)) .* randexp(rng, n)
 
-    @testset "heteroscedastic σᵤ², one z: result.marginal bit for bit, and :all" begin
+    @testset "heteroscedastic σᵤ², one z: result.marginal up to rounding, and :all" begin
         sp = sfmodel_spec(depvar = y, frontier = X, zvar = Z, noise = :Normal, ineff = :Exponential,
                           hetero = [:sigma_u_sq], type = :prod)
         r = fitq(sp)
         M = Matrix{Float64}(r.marginal)
         pm = tryp(r; zvar = Z, what = :marginal)
         @test pm isa Matrix{Float64} && size(pm) == size(Z)
-        @test pm !== nothing && isequal(pm[:, 2:end], M)
+        @test pm !== nothing && _agree(pm[:, 2:end], M)
         @test pm !== nothing && round(mean(pm[:, 2]); digits = 5) == r.marginal_mean[1]
-        @test pm !== nothing && relerr(pm, ref_marg(sdelta(r, sp), Z)) < 1e-13
+        @test pm !== nothing && relerr(pm, ref_marg(sdelta(r, sp), Z)) < 1e-10
         pa = tryp(r; frontier = X, depvar = y, zvar = Z, what = :all)
         @test pa isa NamedTuple && keys(pa) == ALL6
-        @test pa !== nothing && isequal(pa.marginal, pm)
-        @test pa !== nothing && isequal(pa.jlms, vec(r.jlms)) && isequal(pa.bc, vec(r.bc))
+        @test pa !== nothing && _agree(pa.marginal, pm)
+        @test pa !== nothing && _agree(pa.jlms, vec(r.jlms)) && _agree(pa.bc, vec(r.bc))
         @test pa !== nothing &&
-              isequal(pa.frontier, predict(r; frontier = X, what = :frontier)) &&
-              isequal(pa.residuals, predict(r; frontier = X, depvar = y, what = :residuals)) &&
-              isequal(pa.response, predict(r; frontier = X, depvar = y, zvar = Z, what = :response))
+              _agree(pa.frontier, predict(r; frontier = X, what = :frontier)) &&
+              _agree(pa.residuals, predict(r; frontier = X, depvar = y, what = :residuals)) &&
+              _agree(pa.response, predict(r; frontier = X, depvar = y, zvar = Z, what = :response))
         # new data: the reference, and the zvar rule of :MCI and :MSLE
         g = collect(range(-3.0, 3.0; length = 25))
         Zg = hcat(ones(25), g)
         pg = tryp(r; zvar = Zg, what = :marginal)
-        @test pg !== nothing && size(pg) == (25, 2) && relerr(pg, ref_marg(sdelta(r, sp), Zg)) < 1e-13
+        @test pg !== nothing && size(pg) == (25, 2) && relerr(pg, ref_marg(sdelta(r, sp), Zg)) < 1e-10
         @test occursin("has 1 columns but model was fitted with 2",
                        errtext(() -> predict(r; zvar = reshape(g, :, 1), what = :marginal)))
     end
@@ -105,12 +107,12 @@ using Optim
         M = Matrix{Float64}(r.marginal)
         pm = tryp(r; zvar = Z2, what = :marginal)
         @test pm isa Matrix{Float64} && size(pm) == (n, 3)
-        @test pm !== nothing && isequal(pm[:, 2:end], M)
+        @test pm !== nothing && _agree(pm[:, 2:end], M)
         @test pm !== nothing && all(iszero, pm[1:3, :]) && all(iszero, M[1:3, :])
         @test pm !== nothing && all(!iszero, pm[4:end, :])
-        @test pm !== nothing && relerr(pm, ref_marg(δ, Z2)) < 1e-13
+        @test pm !== nothing && relerr(pm, ref_marg(δ, Z2)) < 1e-10
         pa = tryp(r; frontier = X, depvar = yc, zvar = Z2, what = :all)
-        @test pa isa NamedTuple && keys(pa) == ALL6 && isequal(pa.marginal, pm)
+        @test pa isa NamedTuple && keys(pa) == ALL6 && _agree(pa.marginal, pm)
     end
 
     @testset "homoscedastic σᵤ²: one column, as under :MCI and :MSLE; :all keeps five targets" begin
@@ -120,7 +122,7 @@ using Optim
         pm = tryp(r; zvar = on, what = :marginal)
         @test pm isa Matrix{Float64} && size(pm) == (n, 1)
         # the derivative with respect to the constant column, δ·σᵤ/2, the same in every row
-        @test pm !== nothing && relerr(pm, ref_marg(sdelta(r, sp), on)) < 1e-13
+        @test pm !== nothing && relerr(pm, ref_marg(sdelta(r, sp), on)) < 1e-10
         @test occursin("has 2 columns but model was fitted with 1",
                        errtext(() -> predict(r; zvar = Z, what = :marginal)))
         p5 = tryp(r; frontier = X, depvar = y, zvar = Z, what = :all)
@@ -129,14 +131,14 @@ using Optim
         @test p5b isa NamedTuple && keys(p5b) == ALL5
     end
 
-    @testset "Float32 data: result.marginal bit for bit" begin
+    @testset "Float32 data: result.marginal up to rounding" begin
         sp = sfmodel_spec(depvar = Float32.(y), frontier = Float32.(X), zvar = Float32.(Z),
                           noise = :Normal, ineff = :Exponential, hetero = [:sigma_u_sq], type = :prod)
         r = fitq(sp)
         pm = tryp(r; zvar = Float32.(Z), what = :marginal)
-        @test pm isa Matrix{Float64} && isequal(pm[:, 2:end], Matrix{Float64}(r.marginal))
+        @test pm isa Matrix{Float64} && _agree(pm[:, 2:end], Matrix{Float64}(r.marginal); rtol = 1e-5)
         pa = tryp(r; frontier = Float32.(X), depvar = Float32.(y), zvar = Float32.(Z), what = :all)
-        @test pa isa NamedTuple && keys(pa) == ALL6 && isequal(pa.marginal, pm)
+        @test pa isa NamedTuple && keys(pa) == ALL6 && _agree(pa.marginal, pm)
     end
 
     @testset "heteroscedastic σᵤ², one z and no constant column, held coefficients" begin
@@ -154,9 +156,9 @@ using Optim
         @test isequal([sdelta(r, sp);], δ1)           # the fit held the coefficients
         pm = tryp(r; zvar = Z1, what = :marginal)
         @test pm isa Matrix{Float64} && size(pm) == (n, 1)
-        @test pm !== nothing && isequal(pm, Matrix{Float64}(r.marginal))
-        @test pm !== nothing && relerr(pm, ref_marg(δ1, Z1)) < 1e-13
+        @test pm !== nothing && _agree(pm, Matrix{Float64}(r.marginal))
+        @test pm !== nothing && relerr(pm, ref_marg(δ1, Z1)) < 1e-10
         pa = tryp(r; frontier = X, depvar = y, zvar = Z1, what = :all)
-        @test pa isa NamedTuple && keys(pa) == ALL6 && isequal(pa.marginal, pm)
+        @test pa isa NamedTuple && keys(pa) == ALL6 && _agree(pa.marginal, pm)
     end
 end

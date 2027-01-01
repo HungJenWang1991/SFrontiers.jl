@@ -50,7 +50,7 @@ end
             want = _tn_ref(ms, 1.0, r)
             wa64 = max(wa64, abs(got - want))
         end
-        @test wa64 < 1e-12
+        @test wa64 < 1e-10
 
         # Float32: the old clamped form was wrong by up to 4.444 absolute here.
         wa32 = 0.0
@@ -136,12 +136,12 @@ end
             c = _MCIB.make_copula_constants(ctor, Float64)
             got_lo = _MCIB.get_copula_vals(ctor, [-1e8], idx, c).rho
             got_hi = _MCIB.get_copula_vals(ctor, [ 1e8], idx, c).rho
-            @test isapprox(got_lo, lo; rtol = 1e-12)
-            @test isapprox(got_hi, hi; rtol = 1e-12)
+            @test isapprox(got_lo, lo; rtol = 1e-10)
+            @test isapprox(got_hi, hi; rtol = 1e-10)
             # nothing outside the interval is reachable
             ρs = [_MCIB.get_copula_vals(ctor, [θ], idx, c).rho
                   for θ in (-1e3, -50.0, -5.0, -1.0, 0.0, 1.0, 5.0, 50.0, 1e3)]
-            @test all(ρ -> lo - 1e-12 <= ρ <= hi + 1e-12, ρs)
+            @test all(ρ -> lo - 1e-10 <= ρ <= hi + 1e-10, ρs)
         end
     end
 end

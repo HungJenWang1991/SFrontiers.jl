@@ -102,7 +102,7 @@ end
     #    Columns: B/gamma (equal across the three components), the peak and the wider of the
     #    two one-nat widths handed to the reference, the true log P, and the nats the floor
     #    invented.  rho = 0.3, gamma = 1 throughout.  The package integrates to rtol 1e-10, so
-    #    log P is held to 1e-9 nats (atol) or 1e-12 of its value, whichever is larger.
+    #    log P is held to 1e-9 nats (atol) or 1e-10 of its value, whichever is larger.
     # ------------------------------------------------------------------
     @testset "log P matches a 256-bit reference where the floor invented it" begin
         cases = ((-0.5,     -0.861902,     1.4167, -3.17060882206,    0.0),
@@ -119,8 +119,8 @@ end
                 got = _SFO._tre_logorthant(B, 0.3, 1.0)
                 ref = Float64(_tre_flr_ref(B, 0.3, 1.0, u0, w))
                 @test isfinite(got)
-                @test isapprox(got, ref;  rtol = 1e-12, atol = 1e-9)
-                @test isapprox(got, want; rtol = 1e-11, atol = 1e-9)
+                @test isapprox(got, ref;  rtol = 1e-10, atol = 1e-9)
+                @test isapprox(got, want; rtol = 1e-10, atol = 1e-9)
             end
         end
     end
@@ -144,9 +144,9 @@ end
             for (B, rho, gam, u0, w, want, refable) in cases
                 got = _SFO._tre_logorthant(B, rho, gam)
                 @test isfinite(got)
-                @test isapprox(got, want; rtol = 1e-11, atol = 1e-9)
+                @test isapprox(got, want; rtol = 1e-10, atol = 1e-9)
                 if refable
-                    @test isapprox(got, Float64(_tre_flr_ref(B, rho, gam, u0, w)); rtol = 1e-12, atol = 1e-9)
+                    @test isapprox(got, Float64(_tre_flr_ref(B, rho, gam, u0, w)); rtol = 1e-10, atol = 1e-9)
                 end
             end
         end

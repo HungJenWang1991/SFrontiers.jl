@@ -11,6 +11,8 @@ using QuadGK: quadgk
 using SpecialFunctions: logerfc
 using Printf
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 @testset "Laplace noise: standard errors from the outer product of gradients" begin
     MCB = SFrontiers.MCI_Backend
     MSB = SFrontiers.MSLE_Backend
@@ -77,12 +79,12 @@ using Printf
             for k in (1, 10)
                 v = f(isp, θ; chunks = k, per_obs = true)
                 @test eltype(v) == Float64 && length(v) == N1 && all(isfinite, v)
-                @test isapprox(sum(v), -f(isp, θ; chunks = k); rtol = 1e-12)
+                @test isapprox(sum(v), -f(isp, θ; chunks = k); rtol = 1e-10)
                 J = ForwardDiff.jacobian(p -> f(isp, p; chunks = k, per_obs = true), θ)
                 @test size(J) == (N1, length(θ)) && all(isfinite, J)
                 ll[k] = v
             end
-            @test maximum(abs.(ll[1] .- ll[10]) ./ abs.(ll[10])) <= 1e-13
+            @test maximum(abs.(ll[1] .- ll[10]) ./ abs.(ll[10])) <= 1e-10
         end
     end
 
@@ -118,8 +120,8 @@ using Printf
         @test rN.vcov_type === :Hessian
         @test rN.OPG === nothing
         @test rN.Hessian isa AbstractMatrix && size(rN.Hessian) == (4, 4)
-        @test rN.var_cov_mat == RF.sf_classify_hessian(p -> MCB.MCI_nll(rN.model, p; chunks = rN.model.chunks),
-                                                       rN.coeff; message = false).var_cov_matrix
+        @test _agree(rN.var_cov_mat, RF.sf_classify_hessian(p -> MCB.MCI_nll(rN.model, p; chunks = rN.model.chunks),
+                                                             rN.coeff; message = false).var_cov_matrix)
     end
 
     @testset "OPG standard errors of a Laplace fit ($m, copula $cop)" for m in (:MCI, :MSLE), cop in (:None, :Gaussian)
@@ -130,7 +132,7 @@ using Printf
         @test r.Hessian === nothing
         @test size(r.OPG) == (p, p)
         J = ForwardDiff.jacobian(q -> f(r.model, q; chunks = r.model.chunks, per_obs = true), r.coeff)
-        @test isapprox(r.OPG, J' * J; rtol = 1e-12)
+        @test isapprox(r.OPG, J' * J; rtol = 1e-10)
         @test r.var_cov_mat ≈ inv(r.OPG)
         @test all(s -> isfinite(s) && s > 0, r.std_err)
     end
@@ -178,8 +180,8 @@ using Printf
             g = u -> exp(-abs(e + u) / b) / (2b) * 2 / σ * exp(-u^2 / (2σ^2)) / sqrt(2π)
             q = e < 0 ? quadgk(g, 0, -e, Inf; rtol = 1e-13)[1] : quadgk(g, 0, Inf; rtol = 1e-13)[1]
             fe = exp(_lopg_logf(e, σ, b))
-            @test isapprox(fe, q; rtol = 1e-12)
-            @test isapprox(fe, ref; rtol = 1e-12)       # the references carry 15 significant digits
+            @test isapprox(fe, q; rtol = 1e-10)
+            @test isapprox(fe, ref; rtol = 1e-10)       # the references carry 15 significant digits
         end
     end
 

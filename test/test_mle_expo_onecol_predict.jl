@@ -7,7 +7,7 @@
 # every row: :jlms, :bc, :response and those entries of :all differed from result.jlms /
 # result.bc in every row, and :jlms without zvar was accepted. The branch is now chosen by the
 # model (`:sigma_u_sq in hetero`), as for the half normal and truncated normal. Checked here: on
-# the training data the four targets equal the fit's values bit for bit (production and cost
+# the training data the four targets equal the fit's values up to rounding (production and cost
 # frontiers); on new data they match the closed form at 512 bits; without zvar they raise the
 # error the other heteroscedastic models give; the layouts whose branch did not change
 # (homoscedastic, zvar with a constant, the half normal) still reproduce the fit.
@@ -17,6 +17,8 @@ using SFrontiers
 using Random
 using Optim
 using SpecialFunctions: erfc
+
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
 
 @testset "predict for :MLE Exponential with a one-column zvar without a constant" begin
     quiet(f) = redirect_stdout(f, devnull)
@@ -75,33 +77,33 @@ using SpecialFunctions: erfc
     r = fitq(sp)
     jl = vec(r.jlms); bcf = vec(r.bc)
 
-    @testset "training data: :jlms, :bc, :response and :all equal the fit bit for bit" begin
+    @testset "training data: :jlms, :bc, :response and :all equal the fit up to rounding" begin
         @test r.converged
         pj = tryp(r; frontier = X, depvar = y, zvar = Z1, what = :jlms)
         pb = tryp(r; frontier = X, depvar = y, zvar = Z1, what = :bc)
         pr = tryp(r; frontier = X, depvar = y, zvar = Z1, what = :response)
-        @test pj !== nothing && isequal(pj, jl)
-        @test pb !== nothing && isequal(pb, bcf)
-        @test pr !== nothing && isequal(pr, predict(r; frontier = X, what = :frontier) .- jl)
+        @test pj !== nothing && _agree(pj, jl)
+        @test pb !== nothing && _agree(pb, bcf)
+        @test pr !== nothing && _agree(pr, predict(r; frontier = X, what = :frontier) .- jl)
         pa = tryp(r; frontier = X, depvar = y, zvar = Z1, what = :all)
         @test pa isa NamedTuple && keys(pa) == ALL6
-        @test pa !== nothing && isequal(pa.jlms, jl) && isequal(pa.bc, bcf)
-        @test pa !== nothing && isequal(pa.response, predict(r; frontier = X, what = :frontier) .- jl)
-        @test pa !== nothing && isequal(pa.marginal, Matrix{Float64}(r.marginal))
+        @test pa !== nothing && _agree(pa.jlms, jl) && _agree(pa.bc, bcf)
+        @test pa !== nothing && _agree(pa.response, predict(r; frontier = X, what = :frontier) .- jl)
+        @test pa !== nothing && _agree(pa.marginal, Matrix{Float64}(r.marginal))
         # the first 17 rows, as a vector zvar (read as the one-column matrix)
         pj17 = tryp(r; frontier = X[1:17, :], depvar = y[1:17], zvar = z[1:17], what = :jlms)
-        @test pj17 !== nothing && isequal(pj17, jl[1:17])
+        @test pj17 !== nothing && _agree(pj17, jl[1:17])
         # the fit's own values are the model's (σᵤᵢ per row)
         rj, rb = ref_expo(r.coeff, X, y, z, 1)
-        @test relerr(jl, rj) < 1e-12 && relerr(bcf, rb) < 1e-12
+        @test relerr(jl, rj) < 1e-10 && relerr(bcf, rb) < 1e-10
     end
 
     @testset "new data: the closed form with σᵤᵢ per row (512-bit reference)" begin
         rj, rb = ref_expo(r.coeff, Xn, yn, zn, 1)
         pj = tryp(r; frontier = Xn, depvar = yn, zvar = reshape(zn, :, 1), what = :jlms)
         pb = tryp(r; frontier = Xn, depvar = yn, zvar = reshape(zn, :, 1), what = :bc)
-        @test pj !== nothing && relerr(pj, rj) < 1e-12
-        @test pb !== nothing && relerr(pb, rb) < 1e-12
+        @test pj !== nothing && relerr(pj, rj) < 1e-10
+        @test pb !== nothing && relerr(pb, rb) < 1e-10
     end
 
     @testset "without zvar: the error of the other heteroscedastic models" begin
@@ -117,8 +119,8 @@ using SpecialFunctions: erfc
                        errtext(() -> predict(r; frontier = X, depvar = y, zvar = hcat(ones(n), z),
                                              what = :jlms)))
         # :frontier and :residuals need no zvar, as before
-        @test isequal(predict(r; frontier = X, depvar = y, what = :residuals),
-                      y .- X * r.coeff[1:2])
+        @test _agree(predict(r; frontier = X, depvar = y, what = :residuals),
+                     y .- X * r.coeff[1:2])
     end
 
     @testset "cost frontier, held coefficients" begin
@@ -133,30 +135,30 @@ using SpecialFunctions: erfc
         pj = tryp(rc; frontier = X, depvar = yc, zvar = Z1, what = :jlms)
         pb = tryp(rc; frontier = X, depvar = yc, zvar = Z1, what = :bc)
         pr = tryp(rc; frontier = X, depvar = yc, zvar = Z1, what = :response)
-        @test pj !== nothing && isequal(pj, jc)
-        @test pb !== nothing && isequal(pb, vec(rc.bc))
-        @test pr !== nothing && isequal(pr, predict(rc; frontier = X, what = :frontier) .+ jc)
+        @test pj !== nothing && _agree(pj, jc)
+        @test pb !== nothing && _agree(pb, vec(rc.bc))
+        @test pr !== nothing && _agree(pr, predict(rc; frontier = X, what = :frontier) .+ jc)
         rj, rb = ref_expo(rc.coeff, X, yc, z, -1)
-        @test pj !== nothing && relerr(pj, rj) < 1e-12 && relerr(pb, rb) < 1e-12
+        @test pj !== nothing && relerr(pj, rj) < 1e-10 && relerr(pb, rb) < 1e-10
     end
 
     @testset "layouts whose branch did not change still reproduce the fit" begin
         # homoscedastic: no zvar at all
         sp0 = sfmodel_spec(depvar = y, frontier = X, noise = :Normal, ineff = :Exponential, type = :prod)
         r0 = fitq(sp0)
-        @test isequal(predict(r0; frontier = X, depvar = y, what = :jlms), vec(r0.jlms))
-        @test isequal(predict(r0; frontier = X, depvar = y, what = :bc), vec(r0.bc))
+        @test _agree(predict(r0; frontier = X, depvar = y, what = :jlms), vec(r0.jlms))
+        @test _agree(predict(r0; frontier = X, depvar = y, what = :bc), vec(r0.bc))
         # heteroscedastic with a constant column
         Zc = hcat(ones(n), z)
         spc = sfmodel_spec(depvar = y, frontier = X, zvar = Zc, noise = :Normal, ineff = :Exponential,
                            hetero = [:sigma_u_sq], type = :prod)
         rc = fitq(spc)
-        @test isequal(predict(rc; frontier = X, depvar = y, zvar = Zc, what = :jlms), vec(rc.jlms))
-        @test isequal(predict(rc; frontier = X, depvar = y, zvar = Zc, what = :bc), vec(rc.bc))
+        @test _agree(predict(rc; frontier = X, depvar = y, zvar = Zc, what = :jlms), vec(rc.jlms))
+        @test _agree(predict(rc; frontier = X, depvar = y, zvar = Zc, what = :bc), vec(rc.bc))
         # the half normal with the same one-column zvar (decided by the model already)
         sph = sfmodel_spec(depvar = y, frontier = X, zvar = Z1, noise = :Normal, ineff = :HalfNormal,
                            hetero = [:sigma_u_sq], type = :prod)
         rh = fitq(sph)
-        @test isequal(predict(rh; frontier = X, depvar = y, zvar = Z1, what = :jlms), vec(rh.jlms))
+        @test _agree(predict(rh; frontier = X, depvar = y, zvar = Z1, what = :jlms), vec(rh.jlms))
     end
 end

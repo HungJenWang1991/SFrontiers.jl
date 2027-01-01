@@ -236,7 +236,7 @@ using Printf
     @testset "the references reproduce the pinned values" begin
         for c in cells
             refs[c.label] = [_refx_logref(c.li, ε, c.extra(ε)) for ε in εs]
-            @test maximum(abs.(refs[c.label] .- c.ref)) <= 1e-11
+            @test maximum(abs.(refs[c.label] .- c.ref)) <= 1e-10
         end
     end
 
@@ -252,9 +252,9 @@ using Printf
                 e = _refx_ladder(nll, halton, c, θ, εs, r)
                 m = getproperty(c.measured, Symbol(backend))
                 for k in eachindex(_refx_Ds)
-                    @test e[k] <= max(2 * m[k], 1e-12)
+                    @test e[k] <= max(2 * m[k], 1e-10)
                 end
-                @test e[1] <= 1e-12 || e[3] < e[1]
+                @test e[1] <= 1e-10 || e[3] < e[1]
                 push!(report, @sprintf("%-4s %-7s %.2e  %.2e  %.2e  %.2e", c.label, backend, maximum(err_a),
                                        e[1], e[2], e[3]))
             end

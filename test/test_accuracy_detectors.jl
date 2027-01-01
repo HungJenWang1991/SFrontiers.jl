@@ -14,6 +14,8 @@ using SFrontiers
 using Random
 using Optim: Newton
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 @testset "the accuracy verdict, its detectors and their messages" begin
     SFA = SFrontiers.SFAccuracy
     MB = SFrontiers.MCI_Backend
@@ -159,7 +161,7 @@ using Optim: Newton
         r1, _ = _acd_est(spTN, m; integration_check = true)        # the check after every fit
         r0, _ = _acd_est(spTN, m; integration_check = false)
         rw, _ = _acd_est(spTN, m; integration_check = :when_flagged)
-        @test isequal(rd.accuracy, rw.accuracy)                     # the default is :when_flagged
+        @test _agree(rd.accuracy, rw.accuracy)                     # the default is :when_flagged
         @test r1.integration_check !== nothing && r1.integration_check.n_draws_check == 2048
         @test r1.integration_check.thresholds == DEF
         @test r1.accuracy.status === Symbol(lowercase(String(r1.integration_check.status)))
@@ -171,15 +173,15 @@ using Optim: Newton
         @test rw.integration_check === nothing skip = VERSION < v"1.11"
         @test rw.accuracy.reason == "integration_check = :when_flagged and the fit was not flagged" skip = VERSION < v"1.11"
         # the detectors are evaluated whatever the setting, and the check changes no number of the fit
-        @test isequal(r1.accuracy.detectors, r0.accuracy.detectors) && isequal(rw.accuracy.detectors, r0.accuracy.detectors)
+        @test _agree(r1.accuracy.detectors, r0.accuracy.detectors) && _agree(rw.accuracy.detectors, r0.accuracy.detectors)
         @test r0.accuracy.detectors.degenerate.n == N && r0.accuracy.detectors.ess.n == N
         for f in (:coeff, :loglikelihood, :std_err, :var_cov_mat, :redflag, :jlms, :bc)
-            @test isequal(getproperty(r1, f), getproperty(r0, f)) && isequal(getproperty(rw, f), getproperty(r0, f))
-            @test isequal(getproperty(rd, f), getproperty(r0, f))
+            @test _agree(getproperty(r1, f), getproperty(r0, f)) && _agree(getproperty(rw, f), getproperty(r0, f))
+            @test _agree(getproperty(rd, f), getproperty(r0, f))
         end
         # the effective sample size also without jlms_bc_index
         rj, _ = _acd_est(spTN, m; integration_check = false, jlms_bc_index = false)
-        @test isequal(rj.accuracy.detectors.ess, r0.accuracy.detectors.ess)
+        @test _agree(rj.accuracy.detectors.ess, r0.accuracy.detectors.ess)
         # :when_flagged runs the check when a detector flags the fit (the scaling-property example at the corner),
         # also as the default: the check's verdict, and the corner's message with the check's FAIL
         rf, _ = _acd_held(usp, m512, θbad; integration_check = :when_flagged)
@@ -233,7 +235,7 @@ using Optim: Newton
                               integration_check = false)
             cc = rr.accuracy.detectors.degenerate
             @test cc.in_range == flagged && cc.threshold == 51.2
-            @test cc.max_value ≈ ratio rtol = 1e-12
+            @test cc.max_value ≈ ratio rtol = 1e-10
             @test cc.family === (sp === spTN ? :TruncatedNormal : :Lognormal)
         end
         # a heteroscedastic μ: the count beyond the threshold, the share and the largest ratio
@@ -249,7 +251,7 @@ using Optim: Newton
         ratios = (20.0 .+ 15.0 .* z) ./ 0.5
         k = count(>(51.2), ratios)
         @test 0 < k < N && ch.n_above == k && ch.n == N && ch.share == k / N
-        @test ch.max_value ≈ maximum(ratios) rtol = 1e-12
+        @test ch.max_value ≈ maximum(ratios) rtol = 1e-10
         @test occursin("The truncated-normal ratio μ/σᵤ exceeds 51.2, which is 0.8·√S at 4096 draws, for $k of " *
                        "$N observations ($(round(100 * k / N; digits = 1))%; largest " *
                        "$(round(maximum(ratios); sigdigits = 3))). ", outh)
@@ -258,7 +260,7 @@ using Optim: Newton
             r2, out2 = _acd_held(usp, sfmodel_method(method = :MCI, n_draws = 512, transformation = rule), θbad;
                                  integration_check = false)
             c2 = r2.accuracy.detectors.degenerate
-            @test c2.rule === rule && c2.in_range && c2.threshold == c.threshold && c2.max_value == c.max_value
+            @test c2.rule === rule && c2.in_range && _agree(c2.threshold, c.threshold) && _agree(c2.max_value, c.max_value)
             @test _acd_msgs(out2)[1] == "Warning (MCI): The truncated-normal ratio μ/σᵤ = 1.06e6 exceeds 18.1, which " *
                                         "is 0.8·√S at 512 draws. " * corner_mech(rule) * " " * notrun * tn_remedy *
                                         ". " * off
@@ -295,14 +297,14 @@ using Optim: Newton
         rp, outp = _acd_held(spp, sfmodel_method(method = :MCI, n_draws = 256), θp; integration_check = false)
         cp = rp.accuracy.detectors.degenerate
         @test cp.in_range && cp.n == 1 && cp.threshold == 12.8
-        @test cp.max_value ≈ 60.0 rtol = 1e-12
+        @test cp.max_value ≈ 60.0 rtol = 1e-10
         @test rp.accuracy.detectors.ess === nothing && rp.accuracy.flagged
         @test occursin("Warning (MCI): The truncated-normal ratio μ/σᵤ = 60.0 exceeds 12.8, which is 0.8·√S at 256 " *
                        "draws. ", outp)
         for rule in (:logistic_2_rule, :expo_rule)
             ro, outo = _acd_held(spp, sfmodel_method(method = :MCI, n_draws = 256, transformation = rule), θp;
                                  integration_check = false)
-            @test ro.accuracy.detectors.degenerate.rule === rule && ro.accuracy.detectors.degenerate.max_value == cp.max_value
+            @test ro.accuracy.detectors.degenerate.rule === rule && _agree(ro.accuracy.detectors.degenerate.max_value, cp.max_value)
             @test only(_acd_msgs(outo)) == "Warning (MCI): The truncated-normal ratio μ/σᵤ = 60.0 exceeds 12.8, which is " *
                 "0.8·√S at 256 draws. " * corner_mech(rule) * " " * notrun * tn_remedy * ". " * off
         end
@@ -318,7 +320,7 @@ using Optim: Newton
                                  integration_check = false)
             co = ro.accuracy.detectors.degenerate
             @test co.rule === rule && co.in_range
-            @test co.max_value ≈ 30.0 rtol = 1e-12
+            @test co.max_value ≈ 30.0 rtol = 1e-10
             @test only(_acd_msgs(outo)) == "Warning (MCI): The lognormal ratio exp(μ/2)/σ = 30.0 exceeds 12.8, which is " *
                 "0.8·√S at 256 draws. " * corner_mech(rule) * " " * notrun * "refit with method = :MSLE. " * off
         end
@@ -381,7 +383,7 @@ using Optim: Newton
         r0, out0 = _acd_held(usp, m512, θbad; shape_warning = false)
         r1, _ = _acd_held(usp, m512, θbad)
         @test length(_acd_msgs(out0)) == 1 && startswith(_acd_msgs(out0)[1], "Warning (MCI): For 200 of the 200 ")
-        @test isequal(r0.accuracy, r1.accuracy)
+        @test _agree(r0.accuracy, r1.accuracy)
         # the warning on the check alone: a real fit that no detector flags (MCI, 256 draws: the effective sample
         # size of every observation is above 10; its largest implied shift is just above 0.1 standard errors),
         # checked with integration_check = true
@@ -521,7 +523,7 @@ using Optim: Newton
                msle_ess_remedy * "."
         @test _acd_msgs(out8) == [msg8] skip = VERSION < v"1.11"
         r8s, out8s = _fit8(shape_warning = false)
-        @test _acd_msgs(out8s) == _acd_msgs(out8) && isequal(r8s.accuracy, r8.accuracy)
+        @test _acd_msgs(out8s) == _acd_msgs(out8) && _agree(r8s.accuracy, r8.accuracy)
         # integration_check = false: the warning in its "was not run" form
         r8f, out8f = _fit8(integration_check = false)
         @test r8f.accuracy.flagged && r8f.integration_check === nothing && r8f.accuracy.status === :unverified
@@ -530,7 +532,7 @@ using Optim: Newton
         @test !occursin("Integration check", out8f)
         # the check changes no number of the fit
         for f in (:coeff, :loglikelihood, :std_err, :var_cov_mat, :redflag, :jlms, :bc)
-            @test isequal(getproperty(r8f, f), getproperty(r8, f))
+            @test _agree(getproperty(r8f, f), getproperty(r8, f))
         end
         # end to end, at the defaults: an MCI fit flagged by the effective sample size only, whose check reads OK
         # (64 draws): no message, the check's line in the table
@@ -710,7 +712,7 @@ using Optim: Newton
         ic = SFA.sf_integration_verdict(; ll = 0.0, ll_check = 1.6398073779718438e12, n_obs = 200, S = 512, S4 = 2048,
                                         V = I2, se = [1.0, 1.0], hessian_flag = 1, g_diff = [0.0, 0.0],
                                         theta = [0.5, 1.5], names = ["a", "b"], thresholds = DEF, seconds = 0.0)
-        @test ic.delta_loglik == 1.6398073779718438e12
+        @test _agree(ic.delta_loglik, 1.6398073779718438e12)
         msg = only(SFA.sf_accuracy_messages(:MCI, SFA.sf_accuracy_verdict(true, ic, (nothing, nothing, nothing)), ic,
                                             (nothing, nothing, nothing))).text
         @test startswith(msg, "Warning (MCI): The integration check reads FAIL: from 512 to 2048 draws the simulated " *

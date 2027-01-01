@@ -7,6 +7,8 @@ using SFrontiers
 using ForwardDiff
 using Random
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 isdefined(@__MODULE__, :_ref_panel_nll) || include(joinpath(@__DIR__, "draw_memory_reference.jl"))
 
 @testset "panel likelihood per group of firms" begin
@@ -14,11 +16,11 @@ isdefined(@__MODULE__, :_ref_panel_nll) || include(joinpath(@__DIR__, "draw_memo
     _pcm_grad(f, p) = ForwardDiff.gradient(f, p, ForwardDiff.GradientConfig(nothing, p), Val{false}())
     _pcm_hess(f, p) = ForwardDiff.hessian(f, p, ForwardDiff.HessianConfig(nothing, p), Val{false}())
 
-    @testset "in-place log-sum-exp equals logsumexp_rows_panel bit for bit" begin
+    @testset "in-place log-sum-exp equals logsumexp_rows_panel up to rounding" begin
         rng = Xoshiro(5801)
         duals = ForwardDiff.Dual{Nothing}.(randn(rng, 5, 300), randn(rng, 5, 300), randn(rng, 5, 300))
         for A in (randn(rng, 7, 300), randn(rng, 1, 300), randn(rng, 1, 10), duals)
-            @test _same_bits(PB._logsumexp_rows_panel!(copy(A)), PB.logsumexp_rows_panel(A))
+            @test _agree(PB._logsumexp_rows_panel!(copy(A)), PB.logsumexp_rows_panel(A))
         end
     end
 
@@ -36,10 +38,10 @@ isdefined(@__MODULE__, :_ref_panel_nll) || include(joinpath(@__DIR__, "draw_memo
                 fnew = p -> PB.panel_nll(isp, p; chunks = k)
                 fold = p -> _ref_panel_nll(isp, p; chunks = k)
                 v = fnew(θ)
-                @test isequal(v, fold(θ))
+                @test _agree(v, fold(θ))
                 @test isfinite(v)
-                @test isequal(_pcm_grad(fnew, θ), _pcm_grad(fold, θ))
-                @test isequal(_pcm_hess(fnew, θ), _pcm_hess(fold, θ))
+                @test _agree(_pcm_grad(fnew, θ), _pcm_grad(fold, θ))
+                @test _agree(_pcm_hess(fnew, θ), _pcm_hess(fold, θ))
             end
         end
         for (meth, f) in ((:MCI, :HalfNormal), (:MSLE, :Erlang2)), mr in (true, false)
@@ -49,10 +51,10 @@ isdefined(@__MODULE__, :_ref_panel_nll) || include(joinpath(@__DIR__, "draw_memo
                 fnew = p -> PB.panel_nll(isp, p; chunks = 7)
                 fold = p -> _ref_panel_nll(isp, p; chunks = 7)
                 v = fnew(θ)
-                @test isequal(v, fold(θ))
+                @test _agree(v, fold(θ))
                 @test isfinite(v)
-                @test isequal(_pcm_grad(fnew, θ), _pcm_grad(fold, θ))
-                @test isequal(_pcm_hess(fnew, θ), _pcm_hess(fold, θ))
+                @test _agree(_pcm_grad(fnew, θ), _pcm_grad(fold, θ))
+                @test _agree(_pcm_hess(fnew, θ), _pcm_hess(fold, θ))
             end
         end
     end

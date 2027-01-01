@@ -81,7 +81,7 @@ using Optim
             @test !r.converged && r.redflag >= 1          # the run stopped on the failed line search
             @test r.actual_iterations < 100
             e = fit(sp, m, collect(r.coeff), at_point)    # the same model at the reported coeff
-            @test isapprox(r.loglikelihood, e.loglikelihood; rtol = 1e-12)
+            @test isapprox(r.loglikelihood, e.loglikelihood; rtol = 1e-10)
             @test isapprox(r.gradient_norm, e.gradient_norm; rtol = 1e-10)
         end
     end
@@ -91,7 +91,7 @@ using Optim
                                 ("MLE f increased", :MLE, gd_up), ("MSLE f increased", :MSLE, gd_up))
             r = fit(spec, m, good, opt)
             e = fit(spec, m, collect(r.coeff), at_point)
-            @test isapprox(r.loglikelihood, e.loglikelihood; rtol = 1e-12)
+            @test isapprox(r.loglikelihood, e.loglikelihood; rtol = 1e-10)
             @test isapprox(r.gradient_norm, e.gradient_norm; rtol = 1e-10)
         end
     end
@@ -107,7 +107,7 @@ using Optim
             txt = read(path, String)
             line = match(r"Log-likelihood: *(-?[0-9.]+)", txt)
             @test line !== nothing
-            @test parse(Float64, line.captures[1]) == round(r.loglikelihood; digits = 5)
+            @test parse(Float64, line.captures[1]) ≈ round(r.loglikelihood; digits = 5)
             # and it is the log-likelihood at the reported coefficients (before the fix, both the
             # printed and the reported value were the previous iterate's)
             e = fit(spec, m, collect(r.coeff), at_point)

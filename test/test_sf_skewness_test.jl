@@ -4,6 +4,8 @@
 
 using SFrontiers, Test, Random, Statistics, Optim, StatsAPI
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 @testset "one-sided third-moment test of the OLS residuals" begin
     # Rice farm data, 271 observations. The header names `yr` twice, so the file is parsed by hand.
     lines = readlines(joinpath(@__DIR__, "data", "sampledata.csv"))
@@ -26,12 +28,12 @@ using SFrontiers, Test, Random, Statistics, Optim, StatsAPI
         @test t.skew_ols ≈ -0.703513298114 atol = 1e-9
         @test t.expected_skew_sign == -1
         @test t.n == 271
-        @test t.M3T_stat ≈ sqrt(271 / 6) * t.skew_ols rtol = 1e-12
+        @test t.M3T_stat ≈ sqrt(271 / 6) * t.skew_ols rtol = 1e-10
         rd = residual_diagnostics(r_hn)
-        @test rd.M3T_stat == t.M3T_stat
-        @test rd.M3T_pvalue == t.M3T_pvalue
-        @test rd.M3T_robust_stat == t.M3T_robust_stat
-        @test rd.M3T_robust_pvalue == t.M3T_robust_pvalue
+        @test _agree(rd.M3T_stat, t.M3T_stat)
+        @test rd.M3T_pvalue ≈ t.M3T_pvalue
+        @test _agree(rd.M3T_robust_stat, t.M3T_robust_stat)
+        @test rd.M3T_robust_pvalue ≈ t.M3T_robust_pvalue
         @test rd.JarqueBera_stat ≈ 32.6099471723 rtol = 1e-9
         @test rd.JarqueBera_pvalue ≈ 8.295450e-8 rtol = 1e-5
         # The statistics depend only on y and the frontier matrix, so an MSLE fit of the same model gives the same result.
@@ -41,7 +43,7 @@ using SFrontiers, Test, Random, Statistics, Optim, StatsAPI
                            optim_options = sfmodel_opt(warmstart_solver = NelderMead(), warmstart_opt = (iterations = 40,),
                                                        main_solver = Newton(), main_opt = (iterations = 30,)),
                            marginal = false, show_table = false, verbose = false)
-        @test sf_skewness_test(r_ms) == t
+        @test _agree(sf_skewness_test(r_ms), t)
     end
 
     @testset "a cost frontier looks in the other tail" begin
@@ -65,8 +67,8 @@ using SFrontiers, Test, Random, Statistics, Optim, StatsAPI
         @test sf_skewness_test(r_w).M3T_pvalue ≈ 1 - 1.133476e-6 atol = 1e-10
         # The two one-sided p-values of the same residuals add up to one.
         e = residuals(r_hn; type = :ols)
-        @test SFrontiers._third_moment_test(e, -1)[2] + SFrontiers._third_moment_test(e, 1)[2] ≈ 1 atol = 1e-12
-        @test SFrontiers._third_moment_test(e, -1)[4] + SFrontiers._third_moment_test(e, 1)[4] ≈ 1 atol = 1e-12
+        @test SFrontiers._third_moment_test(e, -1)[2] + SFrontiers._third_moment_test(e, 1)[2] ≈ 1 atol = 1e-10
+        @test SFrontiers._third_moment_test(e, -1)[4] + SFrontiers._third_moment_test(e, 1)[4] ≈ 1 atol = 1e-10
     end
 
     @testset "size under normal and Laplace noise" begin

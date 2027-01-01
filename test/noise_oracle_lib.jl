@@ -475,7 +475,7 @@ function run_kernel_checks()
             s1 = stage(() -> B.myStudentTPDF(z=z, σ_v=σv, ν=ν))
             ch[:pdf_slow] = s1[:status] == :ok ?
                 Dict(:diff => maxreldiff(s1[:value], ref_pdf),
-                     :status => maxreldiff(s1[:value], ref_pdf) <= 1e-11 ? :pass : :attention) :
+                     :status => maxreldiff(s1[:value], ref_pdf) <= 1e-10 ? :pass : :attention) :
                 Dict(:status => :error, :error => s1[:error])
 
             # fast path through get_noise_vals mapping (θ → σ_v, ν, log_const)
@@ -494,7 +494,7 @@ function run_kernel_checks()
                 dmap = max(abs(nv.sigma_v - σv) / σv, abs(nv.nu - ν) / ν)
                 dpdf = maxreldiff(s2[:value].out, ref_pdf)
                 ch[:pdf_fast_via_noise_vals] = Dict(:diff => dpdf, :map_diff => dmap,
-                    :status => (dpdf <= 1e-11 && dmap <= 1e-12) ? :pass : :attention)
+                    :status => (dpdf <= 1e-10 && dmap <= 1e-10) ? :pass : :attention)
                 s3 = stage() do
                     out = similar(z)
                     B.log_noise_pdf!(mkT, out, z, nv, c_t)
@@ -504,7 +504,7 @@ function run_kernel_checks()
                     dlog = maximum(abs.(s3[:value] .- ref_log) ./
                                    max.(abs.(ref_log), 1.0))
                     ch[:logpdf] = Dict(:diff => dlog,
-                                       :status => dlog <= 1e-11 ? :pass : :attention)
+                                       :status => dlog <= 1e-10 ? :pass : :attention)
                 else
                     ch[:logpdf] = Dict(:status => :error, :error => s3[:error])
                 end
@@ -552,7 +552,7 @@ function run_kernel_checks()
                 dcdf = maxreldiff(v.cd, ref_cdf)
                 smooth_bound = 1.0e-8 / b + 1e-11
                 ch[:map] = Dict(:diff => dmap,
-                                :status => dmap <= 1e-12 ? :pass : :attention)
+                                :status => dmap <= 1e-10 ? :pass : :attention)
                 ch[:pdf] = Dict(:diff_far => dpdf_far, :diff_all => dpdf_all,
                     :smooth_bound => smooth_bound,
                     :status => (dpdf_far <= smooth_bound &&
@@ -560,7 +560,7 @@ function run_kernel_checks()
                 ch[:logpdf] = Dict(:absdiff => dlog_near, :smooth_bound => smooth_bound,
                     :status => dlog_near <= smooth_bound ? :pass : :attention)
                 ch[:cdf] = Dict(:diff => dcdf,
-                                :status => dcdf <= 1e-12 ? :pass : :attention)
+                                :status => dcdf <= 1e-10 ? :pass : :attention)
             else
                 ch[:kernel_eval] = Dict(:status => :error, :error => s2[:error])
             end

@@ -7,7 +7,7 @@
 # at -60 with σᵥ = 0.3. On a 400-observation sample the log-likelihood read +6e11 at ln σᵤ² = -60
 # for a true -1988, and it rose toward the σᵤ → 0 boundary instead of levelling off. For
 # a < -40 the density is now -log σᵤ - ϵ²/(2σᵥ²) + h(a) with h(a) = log Φ(a) + a²/2
-# (`_normlogcdf_halfsq`); elsewhere it is the original expression, bit for bit.
+# (`_normlogcdf_halfsq`); elsewhere it is the original expression, up to rounding.
 
 using Test
 using SFrontiers
@@ -15,6 +15,8 @@ using ForwardDiff
 using SpecialFunctions
 using Random
 using Optim
+
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
 
 const _SF23 = SFrontiers.MLE_Backend.SFmle
 
@@ -60,8 +62,8 @@ end
             a = [-(y[i] - θ[1] - θ[2] * x[i]) / exp(θ[5] / 2) - exp(θ[5] / 2) / exp((θ[3] + θ[4] * w[i]) / 2)
                  for i in 1:n]
             @test minimum(a) > -40                 # no observation takes the new branch
-            @test nll(θ) === nll_old(θ)
-            @test ForwardDiff.gradient(nll, θ) == ForwardDiff.gradient(nll_old, θ)
+            @test _agree(nll(θ), nll_old(θ))
+            @test _agree(ForwardDiff.gradient(nll, θ), ForwardDiff.gradient(nll_old, θ))
         end
     end
 

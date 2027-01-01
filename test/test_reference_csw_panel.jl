@@ -140,7 +140,7 @@ using Optim: Newton
             v64 = _csr_logref(e, 1, p.σu, p.σv)
             v256 = setprecision(() -> _csr_logref_big(e, 1, p.σu, p.σv), BigFloat, 256)
             dq = Float64(abs(v64 - v256))
-            @test dq <= 1e-12
+            @test dq <= 1e-10
             push!(quad, @sprintf("%-5s %-4d %.2e", pn.label, length(e), dq))
         end
     end

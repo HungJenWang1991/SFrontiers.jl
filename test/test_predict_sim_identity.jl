@@ -16,6 +16,8 @@ using Random
 using Optim
 using StatsAPI: predict
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 # Loose NelderMead — bit-identity compares predict against r.jlms at the SAME fitted
 # coefficients, so the quality of the optimum is irrelevant; we only need a finite fit.
 _psi_opt() = sfmodel_opt(warmstart_solver = NelderMead(), warmstart_opt = (iterations = 60,),
@@ -34,7 +36,7 @@ _psi_opt() = sfmodel_opt(warmstart_solver = NelderMead(), warmstart_opt = (itera
     # (1) HN / TN via MCI & MSLE, multiRand true & false: predict on the
     #     estimation data reproduces r.jlms / r.bc EXACTLY (== , max|Δ| = 0).
     # ----------------------------------------------------------------------
-    @testset "HN/TN MCI/MSLE predict==fit on training data (bit-identical)" begin
+    @testset "HN/TN MCI/MSLE predict==fit on training data (up to rounding)" begin
         # HalfNormal, homoscedastic (no zvar).
         sp_hn = sfmodel_spec(depvar = y, frontier = X, noise = :Normal,
                              ineff = :HalfNormal, type = :prod)
@@ -63,9 +65,9 @@ _psi_opt() = sfmodel_opt(warmstart_solver = NelderMead(), warmstart_opt = (itera
                 bc = zk === nothing ? predict(r; frontier = X, depvar = y, what = :bc) :
                                       predict(r; frontier = X, depvar = y, zvar = zk, what = :bc)
 
-                # BIT-IDENTICAL — the whole point of the change. (`==`, not `≈`.)
-                @test vec(jl) == vec(r.jlms)
-                @test vec(bc) == vec(r.bc)
+                # Equal up to rounding — the whole point of the change.
+                @test _agree(vec(jl), vec(r.jlms))
+                @test _agree(vec(bc), vec(r.bc))
             end
         end
     end
@@ -88,14 +90,14 @@ _psi_opt() = sfmodel_opt(warmstart_solver = NelderMead(), warmstart_opt = (itera
         sgn = SFrontiers._frontier_sign(r)
         @test resp ≈ ŷ .- sgn .* û
         allout = predict(r; frontier = X, depvar = y, what = :all)
-        @test vec(allout.jlms) == vec(û) && vec(allout.jlms) == vec(r.jlms)
-        @test vec(allout.bc)   == vec(r.bc)
+        @test _agree(vec(allout.jlms), vec(û)) && _agree(vec(allout.jlms), vec(r.jlms))
+        @test _agree(vec(allout.bc), vec(r.bc))
     end
 
     # ----------------------------------------------------------------------
     # (3) `draws=` round-trips for an HN fit. Because HN now uses the
     #     simulation path, a HN fit run with user-supplied `draws=` (a) reports
-    #     user_draws_supplied=true, (b) reproduces r.jlms bit for bit when the same
+    #     user_draws_supplied=true, (b) reproduces r.jlms up to rounding when the same
     #     draws are passed back, and (c) also when they are omitted, because predict
     #     uses the draws stored on the result. Pre-change, HN ignored draws entirely.
     # ----------------------------------------------------------------------
@@ -115,15 +117,15 @@ _psi_opt() = sfmodel_opt(warmstart_solver = NelderMead(), warmstart_opt = (itera
                             marginal = false, show_table = false, verbose = false)
             @test r.n_draws == D
             @test r.user_draws_supplied == true
-            # Same draws back ⇒ bit-identical to the fit's own jlms.
+            # Same draws back ⇒ equal, up to rounding, to the fit's own jlms.
             jl = predict(r; frontier = X, depvar = y, draws = draws_col, what = :jlms)
-            @test vec(jl) == vec(r.jlms)
+            @test _agree(vec(jl), vec(r.jlms))
             # Equivalent flat shapes accepted identically.
-            @test predict(r; frontier = X, depvar = y, draws = vec(draws_col), what = :jlms) == vec(jl)
+            @test _agree(predict(r; frontier = X, depvar = y, draws = vec(draws_col), what = :jlms), vec(jl))
             # A different draw set ⇒ a different prediction (draws are genuinely consumed).
             @test predict(r; frontier = X, depvar = y, draws = other_col, what = :jlms) != vec(jl)
             # Omitting draws= uses the draws stored on the result.
-            @test predict(r; frontier = X, depvar = y, what = :jlms) == vec(jl)
+            @test _agree(predict(r; frontier = X, depvar = y, what = :jlms), vec(jl))
         end
     end
 

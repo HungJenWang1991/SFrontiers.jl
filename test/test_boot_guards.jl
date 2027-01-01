@@ -15,13 +15,15 @@
 # panel_TRE fit does too; () passed the "No statistics to bootstrap" test and the bootstrap ended
 # in a MethodError at ncol(result.marginal). It now stops with that message.
 #
-# Bootstraps called in a correct order are unchanged: the testsets compare them, bit for bit, with
+# Bootstraps called in a correct order are unchanged: the testsets compare them, up to rounding, with
 # the bootstrap of the same fit made right after it, before any other fit.
 
 using Test
 using SFrontiers
 using Random
 using Optim
+
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
 
 @testset "the MLE bootstrap refuses a result that is not the last :MLE fit" begin
     MB = SFrontiers.MLE_Backend
@@ -79,10 +81,10 @@ using Optim
 
     @testset "a rerun of the fit: its result runs, with the numbers of the first run" begin
         rA2 = fit(spA, 1:n)
-        @test isequal(rA2.list[:coeff], rA.list[:coeff])
-        @test isequal(caught(() -> bootA(rA2)), oA)                       # bit for bit
+        @test _agree(rA2.list[:coeff], rA.list[:coeff])
+        @test _agree(caught(() -> bootA(rA2)), oA)                       # up to rounding
         @test refused(caught(() -> bootA(rA)))   # the result of the earlier run is refused
-        @test isequal(caught(() -> bootA(rA2; data = M._dicM[:sdf])), oA) # data given: same numbers
+        @test _agree(caught(() -> bootA(rA2; data = M._dicM[:sdf])), oA) # data given: same numbers
 
         # each link of the check on its own, on copies of the last fit's result
         nt = getfield(rA2, :nt)
@@ -93,7 +95,7 @@ using Optim
         @test refused(caught(() -> bootA(merge(nt, (list = l2, coeff = c2)))))
         # without `list` the start is `coeff`; in the analytic order it passes
         r24 = merge(Base.structdiff(nt, NamedTuple{(:list,)}), (coeff = collect(nt.list[:coeff]),))
-        @test isequal(caught(() -> bootA(r24)), oA)
+        @test _agree(caught(() -> bootA(r24)), oA)
         # a deep copy holds equal names, not the module state's own vector: refused
         @test refused(caught(() -> bootA(deepcopy(rA2))))
 

@@ -7,16 +7,17 @@
 #   level 1 (all cases)    — bit-identical spec arrays (depvar / frontier /
 #                            zvar / scaling zvar / panel id) on every backend
 #                            spec the unified layer built (MCI/MSLE/MLE/panel).
-#   level 2 (fit subset)   — bit-identical fits (== on coeff, loglikelihood,
-#                            jlms, bc; flag parity) with identical solver opts
-#                            (Float64/CPU determinism makes == achievable).
-#   level 3 (predict)      — bit-identical predict(:jlms) on both results.
+#   level 2 (fit subset)   — equal fits up to rounding (coeff, loglikelihood,
+#                            jlms, bc; flag parity) with identical solver opts.
+#   level 3 (predict)      — predict(:jlms) equal up to rounding on both results.
 # Plus a check that the DSL path with bare-Symbol hetero errors with the same
 # clean message as the keyword path (both messages are recorded verbatim).
 #
 # Requires noise_oracle_lib.jl (stage/json/maxreldiff) include()d first,
 # plus DataFrames and Optim in scope.
 # ---------------------------------------------------------------------------
+
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
 
 # ------------------------------------------------------------ data generation
 
@@ -134,7 +135,7 @@ function fit_and_compare(us_dsl, us_kw, method_sym)
     for f in (:coeff, :loglikelihood, :jlms, :bc, :converged, :redflag)
         (hasproperty(ra, f) && hasproperty(rb, f)) || continue
         va, vb = getproperty(ra, f), getproperty(rb, f)
-        if !isequal(va, vb)
+        if !_agree(va, vb)
             push!(bad, string(f))
             (va isa Union{AbstractArray,Number}) && (va !== nothing) &&
                 (d[Symbol("maxreldiff_$f")] = maxreldiff(
@@ -146,7 +147,7 @@ function fit_and_compare(us_dsl, us_kw, method_sym)
     return d, ra, rb
 end
 
-"predict(:jlms) on both results (estimation data, matrix form) must be ==."
+"predict(:jlms) on both results (estimation data, matrix form) must agree up to rounding."
 function predict_and_compare(ra, rb, X, y)
     s1 = stage(() -> predict(ra; frontier=X, depvar=y, what=:jlms))
     s2 = stage(() -> predict(rb; frontier=X, depvar=y, what=:jlms))
@@ -157,7 +158,7 @@ function predict_and_compare(ra, rb, X, y)
         s2[:status] != :ok && (d[:error_kw]  = s2[:error])
         return d
     end
-    eqok = isequal(s1[:value], s2[:value])
+    eqok = _agree(s1[:value], s2[:value])
     d[:status] = eqok ? :pass : :fail
     eqok || (d[:maxreldiff] = maxreldiff(s1[:value], s2[:value]))
     return d

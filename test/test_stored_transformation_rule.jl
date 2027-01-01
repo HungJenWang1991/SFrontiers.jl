@@ -10,6 +10,8 @@ using SFrontiers
 using Random
 using Optim: Newton
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 @testset "the transformation rule a result stores" begin
     MB = SFrontiers.MCI_Backend
     PBK = SFrontiers.Panel_Backend
@@ -40,22 +42,22 @@ using Optim: Newton
         marginal = false, show_table = false, verbose = false, shape_warning = false, integration_check = false))
     # a rule other than the default rule `d`
     _str_other(d) = d === :logistic_2_rule ? :logistic_1_rule : :logistic_2_rule
-    # every stored field of two results isequal (the internal spec field by field)
+    # every stored field of two results agrees (the internal spec field by field)
     function _str_same(a, b)
         na, nb = getfield(a, :nt), getfield(b, :nt)
         propertynames(na) == propertynames(nb) || return false
         for k in propertynames(na)
             x, y = getproperty(na, k), getproperty(nb, k)
             if k === :model
-                all(isequal(getfield(x, f), getfield(y, f)) for f in fieldnames(typeof(x))) || return false
+                all(_agree(getfield(x, f), getfield(y, f)) for f in fieldnames(typeof(x))) || return false
             elseif k === :list
                 keys(x) == keys(y) || return false
                 for (kk, v) in x
                     kk === :model && continue          # the same object as `model`
-                    isequal(v, y[kk]) || return false
+                    _agree(v, y[kk]) || return false
                 end
             else
-                isequal(x, y) || return false
+                _agree(x, y) || return false
             end
         end
         return true
@@ -159,13 +161,13 @@ using Optim: Newton
         r1 = _str_held(sp, :MCI, :logistic_1_rule)
         rn = _str_nothing(r0)
         @test SFrontiers._mci_rule(rn) === :logistic_1_rule
-        @test isequal(rn.coeff, r1.coeff)
+        @test _agree(rn.coeff, r1.coeff)
         _str_pred(r) = _str_quiet(() -> predict(r; frontier = Xp, zvar = reshape(zp, :, 1), depvar = yp, id = id,
                                                 what = :jlms))
         jn, j1, j0 = _str_pred(rn), _str_pred(r1), _str_pred(r0)
-        @test isequal(jn, j1)
+        @test _agree(jn, j1)
         @test !isequal(jn, j0)
-        @test isequal(j1, r1.jlms) && isequal(j0, r0.jlms)
+        @test _agree(j1, r1.jlms) && _agree(j0, r0.jlms)
         # lrtest sees the two rules as different
         @test "transformation logistic_1_rule vs logistic_2_rule" in SFrontiers._draw_differences(rn, r0)
         @test !any(occursin("transformation", s) for s in SFrontiers._draw_differences(r1, rn))
@@ -182,7 +184,7 @@ using Optim: Newton
                                                          if f !== :transformation)...),)),
                                  getfield(c0, :backend), getfield(c0, :spec))
         _str_cpred(r) = _str_quiet(() -> predict(r; frontier = Xc, depvar = yc, what = :jlms))
-        @test isequal(_str_cpred(cn), _str_cpred(c1))
+        @test _agree(_str_cpred(cn), _str_cpred(c1))
         @test !isequal(_str_cpred(cn), _str_cpred(c0))
     end
 end

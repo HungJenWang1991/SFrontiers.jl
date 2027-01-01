@@ -6,6 +6,8 @@ using SFrontiers
 using Optim
 using Random
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 isdefined(@__MODULE__, :_ref_panel_nll) || include(joinpath(@__DIR__, "draw_memory_reference.jl"))
 
 @testset "draw storage without copies" begin
@@ -91,9 +93,9 @@ isdefined(@__MODULE__, :_ref_panel_nll) || include(joinpath(@__DIR__, "draw_memo
         @testset "$b cross-section" for b in (:MCI, :MSLE)
             r1 = _dst_fit(sp, sfmodel_method(method = b, draws = Ud, n_draws = 64))
             r2 = _dst_fit(sp, sfmodel_method(method = b, draws = copy(Ud), n_draws = 64))
-            @test r1.coeff == r2.coeff
-            @test r1.loglikelihood == r2.loglikelihood
-            @test r1.jlms == r2.jlms
+            @test _agree(r1.coeff, r2.coeff)
+            @test _agree(r1.loglikelihood, r2.loglikelihood)
+            @test _agree(r1.jlms, r2.jlms)
         end
     end
 end

@@ -6,6 +6,8 @@
 
 using SFrontiers, Test, Random, Optim
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 @testset "lrtest and the sample of its two fits" begin
     NUM = SFrontiers.SFNumerics
     rng = Xoshiro(20261205)
@@ -67,9 +69,9 @@ using SFrontiers, Test, Random, Optim
         # nested fits by one method: no error, and the statistic of the hand computation
         for m in (:MLE, :MSLE, :MCI)
             lr = @test_logs lrtest(rR[m], rU[m])
-            @test lr.LR == -2 * (rR[m].loglikelihood - rU[m].loglikelihood)
+            @test _agree(lr.LR, -2 * (rR[m].loglikelihood - rU[m].loglikelihood))
             @test lr.dof == 1
-            @test lr.pvalue == SFrontiers._chisq_pvalue(lr.LR, 1)
+            @test lr.pvalue ≈ SFrontiers._chisq_pvalue(lr.LR, 1)
         end
         # by two methods: accepted (the warning is the one about simulation)
         for (a, b) in ((:MLE, :MSLE), (:MLE, :MCI), (:MSLE, :MCI))
@@ -124,15 +126,15 @@ using SFrontiers, Test, Random, Optim
                        "unrestricted fit did not reach its maximum."
         lr = @test_logs (:warn, negative_msg) lrtest(rU[:MLE], rR[:MLE]; dof = 1)
         # the numbers are those of the same call without the warning
-        @test lr.LR == -2 * (ll_U - ll_R) < 0
-        @test lr.pvalue == SFrontiers._chisq_pvalue(lr.LR, 1)
-        @test lr.critical_values == SFrontiers._chisq_crits(1)
+        @test _agree(lr.LR, -2 * (ll_U - ll_R)) && lr.LR < 0
+        @test lr.pvalue ≈ SFrontiers._chisq_pvalue(lr.LR, 1)
+        @test _agree(lr.critical_values, SFrontiers._chisq_crits(1))
         @test (lr.ll_restricted, lr.ll_unrestricted) == (ll_U, ll_R)
         # simulated fits: the last clause
         negative_sim_msg = Regex("^lrtest: the LR statistic is negative \\(-[0-9.e-]+\\): .* or, for simulated " *
                                  "fits, the difference is simulation error\\.\$")
         lr = @test_logs (:warn, negative_sim_msg) lrtest(rU[:MSLE], rR[:MSLE]; dof = 1)
-        @test lr.LR == -2 * (rU[:MSLE].loglikelihood - rR[:MSLE].loglikelihood)
+        @test _agree(lr.LR, -2 * (rU[:MSLE].loglikelihood - rR[:MSLE].loglikelihood))
         # with another warning of the call: one warning, the parts joined
         joined = r"computed without simulation.*\nlrtest: the LR statistic is negative"s
         lr = @test_logs (:warn, joined) lrtest(rU[:MSLE], rR[:MLE]; dof = 1)

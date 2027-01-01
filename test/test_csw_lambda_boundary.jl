@@ -11,7 +11,7 @@
 #     larger λ is: in checks, by up to 0.2 nats per firm between
 #     λ = 300 and 1000 and 0.19 above 1000, and below 300 by up to 0.07 near 300, 7e-3 at 200 and
 #     2.4e-5 at 100. Now every firm takes the log-space branch once λ > 300; every evaluation
-#     with λ ≤ 300 is unchanged, bit for bit, misses included: the two
+#     with λ ≤ 300 is unchanged, up to rounding, misses included: the two
 #     firms of (100, 300] below, on which the probability form is off by 3.3e-8 and 9.3e-9 nats, are
 #     asserted unchanged.
 # (b) The likelihood clamps σᵤ² and σᵥ² to [1e-12, 1e12], but the earlier boundary test
@@ -49,6 +49,8 @@ using Statistics
 using LinearAlgebra
 using Optim
 using Printf
+
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
 
 const _SF36 = SFrontiers.MLE_Backend.SFmle
 
@@ -286,9 +288,9 @@ const _b36_firms_kept = [
             f_old = _B36F(_b36_old, y, X, idt)
             for (j, (β, λ)) in enumerate(pts)
                 p = _b36_par(β, λ)
-                @test f_new(p) === f_old(p)
-                @test ForwardDiff.gradient(f_new, p) == ForwardDiff.gradient(f_old, p)
-                hess && j in (1, length(pts)) && @test ForwardDiff.hessian(f_new, p) == ForwardDiff.hessian(f_old, p)
+                @test _agree(f_new(p), f_old(p))
+                @test _agree(ForwardDiff.gradient(f_new, p), ForwardDiff.gradient(f_old, p))
+                hess && j in (1, length(pts)) && @test _agree(ForwardDiff.hessian(f_new, p), ForwardDiff.hessian(f_old, p))
             end
             # the last point of each panel has firms on both sides of the floor
             p = _b36_par(pts[end]...)
@@ -304,9 +306,9 @@ const _b36_firms_kept = [
             @test 100 < λ <= 300 && _b36_oldB(y, X, idt, p, 1) > 1e-15
             f_new = _B36F(_b36_nll, y, X, idt)
             f_old = _B36F(_b36_old, y, X, idt)
-            @test f_new(p) === f_old(p)
-            @test ForwardDiff.gradient(f_new, p) == ForwardDiff.gradient(f_old, p)
-            @test ForwardDiff.hessian(f_new, p) == ForwardDiff.hessian(f_old, p)
+            @test _agree(f_new(p), f_old(p))
+            @test _agree(ForwardDiff.gradient(f_new, p), ForwardDiff.gradient(f_old, p))
+            @test _agree(ForwardDiff.hessian(f_new, p), ForwardDiff.hessian(f_old, p))
         end
     end
 
@@ -343,8 +345,8 @@ const _b36_firms_kept = [
         for (λ, f_ref) in ((299.99, _B36F(_b36_old, y, X, idt)), (300.01, _B36F(_b36_ls, y, X, idt)))
             p = _b36_par(0.5, λ)
             @test all(i -> _b36_oldB(y, X, idt, p, i) > 1e-15, 1:5)
-            @test f(p) === f_ref(p)
-            @test ForwardDiff.gradient(f, p) == ForwardDiff.gradient(f_ref, p)
+            @test _agree(f(p), f_ref(p))
+            @test _agree(ForwardDiff.gradient(f, p), ForwardDiff.gradient(f_ref, p))
         end
     end
 

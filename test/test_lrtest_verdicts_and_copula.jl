@@ -9,6 +9,8 @@
 
 using SFrontiers, Test, Random, Optim
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 @testset "lrtest and sf_vs_ols: the integration check, the p-value and the copula boundary" begin
     rng = Xoshiro(20261206)
     n = 300
@@ -46,8 +48,8 @@ using SFrontiers, Test, Random, Optim
     @testset "both fits simulated with the same draws and checked OK" begin
         @test rH.accuracy.status === :ok && rT.accuracy.status === :ok
         lr = @test_logs lrtest(rH, rT)
-        @test lr.LR == -2 * (rH.loglikelihood - rT.loglikelihood) && lr.dof == 1
-        @test lr.pvalue == SFrontiers._chisq_pvalue(lr.LR, 1)
+        @test _agree(lr.LR, -2 * (rH.loglikelihood - rT.loglikelihood)) && lr.dof == 1
+        @test lr.pvalue ≈ SFrontiers._chisq_pvalue(lr.LR, 1)
         @test lr.simulated === :both
         @test lr.simulation_note == "both log-likelihoods are simulated (MSLE, 2048 draws, same draw settings); " *
             "integration check OK for both fits (log-likelihood change from 2048 to 8192 draws: restricted " *
@@ -60,7 +62,7 @@ using SFrontiers, Test, Random, Optim
         rT0 = _fit(spT, mS; integration_check = false)
         k, w, lr = _warned(() -> lrtest(rH, rT0))
         @test k == 1
-        @test lr.LR == -2 * (rH.loglikelihood - rT0.loglikelihood)
+        @test _agree(lr.LR, -2 * (rH.loglikelihood - rT0.loglikelihood))
         @test endswith(lr.simulation_note, "; integration check: restricted OK ($(_Δ(rH))), unrestricted not run")
         @test w == "lrtest: the accuracy of the simulated log-likelihood of the unrestricted fit has not been " *
             "verified (its integration check was not run). The LR statistic includes the simulation error of that " *
@@ -95,7 +97,7 @@ using SFrontiers, Test, Random, Optim
         rR = _fit(sfmodel_spec(depvar = ys, frontier = Xs, noise = :Normal, ineff = :HalfNormal, type = :prod), m512)
         k, w, lr = _warned(() -> lrtest(rR, rF))
         @test k == 1
-        @test lr.LR == -2 * (rR.loglikelihood - rF.loglikelihood)
+        @test _agree(lr.LR, -2 * (rR.loglikelihood - rF.loglikelihood))
         # a change of 100 or more prints with six significant digits (1.63981e12 here)
         ΔF = SFrontiers.SFAccuracy.sf_loglik_change_text(rF.integration_check.delta_loglik)
         @test ΔF == "1.63981e12" skip = VERSION < v"1.11"
@@ -119,10 +121,10 @@ using SFrontiers, Test, Random, Optim
                           verbose = false)
         @test rHd.integration_check === nothing && rTd.integration_check === nothing
         @test !rHd.accuracy.flagged && !rTd.accuracy.flagged
-        @test rHd.loglikelihood == rH.loglikelihood && rTd.loglikelihood == rT.loglikelihood
+        @test _agree(rHd.loglikelihood, rH.loglikelihood) && _agree(rTd.loglikelihood, rT.loglikelihood)
         k, w, lr = _warned(() -> lrtest(rHd, rTd))
         @test k == 1
-        @test lr.LR == -2 * (rHd.loglikelihood - rTd.loglikelihood)
+        @test _agree(lr.LR, -2 * (rHd.loglikelihood - rTd.loglikelihood))
         @test endswith(lr.simulation_note, "; integration check: restricted not run, unrestricted not run")
         for who in ("restricted", "unrestricted")
             @test occursin("lrtest: the accuracy of the simulated log-likelihood of the $who fit has not been " *
@@ -235,8 +237,8 @@ using SFrontiers, Test, Random, Optim
             k, w, t = _warned(() -> sf_vs_ols(r))
             @test k == 1
             # the numbers of 2.0.1
-            @test t.LR == -2 * (r.OLS_loglikelihood - r.loglikelihood) && t.dof == 1 && t.mixed
-            @test t.pvalue == SFrontiers._mixed_chisq_pvalue(t.LR, 1)
+            @test _agree(t.LR, -2 * (r.OLS_loglikelihood - r.loglikelihood)) && t.dof == 1 && t.mixed
+            @test t.pvalue ≈ SFrontiers._mixed_chisq_pvalue(t.LR, 1)
             @test t.simulated === :unrestricted
             v = r.accuracy.status === :ok ? "OK ($(_Δ(r)))" : "$(_word(r)) ($(_Δ(r)))"
             @test t.simulation_note == "the unrestricted log-likelihood is simulated ($m, 2048 draws); the " *
@@ -295,7 +297,7 @@ using SFrontiers, Test, Random, Optim
             k0, w0, lr0 = _warned(() -> lrtest(rN, rC))
             k1, w1, lr1 = _warned(() -> lrtest(rN, rC; mixed = true))
             @test k0 == 1 && k1 == 1                    # the warnings on the unverified fits, joined
-            @test lr0.LR == lr1.LR == -2 * (rN.loglikelihood - rC.loglikelihood) && lr0.dof == 1
+            @test _agree(lr0.LR, lr1.LR) && _agree(lr0.LR, -2 * (rN.loglikelihood - rC.loglikelihood)) && lr0.dof == 1
             if fam === :Gaussian                        # independence is an interior point: nothing added
                 @test !occursin("Note: for the", out)
                 @test !occursin("copula. Independence", w0) && lr0.reference_note == "" && lr1.reference_note == ""

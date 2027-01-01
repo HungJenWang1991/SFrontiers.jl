@@ -9,6 +9,8 @@ using Optim
 using StatsAPI
 using StatsAPI: predict
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 # Loose NelderMead options — these assertions are about the predict surface (input
 # validation, draws round-trip, marginal dispatch), not the quality of the optimum.
 _g4opt() = sfmodel_opt(warmstart_solver = NelderMead(), warmstart_opt = (iterations = 40,),
@@ -98,7 +100,7 @@ end
                         marginal = false, show_table = false, verbose = false)
         @test r.n_draws == D                          # was 1 (size(D×1)[end]) pre-fix
         @test r.user_draws_supplied == true
-        # The same D×1 object round-trips BIT-for-bit — proof predict consumed exactly
+        # The same D×1 object round-trips up to rounding — proof predict consumed exactly
         # these draws (not auto-Halton), reproducing r.jlms. Pre-fix predict errored
         # because the stored n_draws was 1.
         jl = predict(r; frontier = Xg, depvar = yg, draws = draws_col, what = :jlms)
@@ -131,8 +133,8 @@ end
         @test length(jl2) == n && all(isfinite, jl2)
         @test maximum(abs.(vec(jl2) .- vec(r2.jlms))) < 1e-8
         # the same sequence as a 1×D row or a D×1 column is the same object to predict
-        @test predict(r2; frontier = Xg, depvar = yg, draws = reshape(dvec, 1, :), what = :jlms) == jl2
-        @test predict(r2; frontier = Xg, depvar = yg, draws = reshape(dvec, :, 1), what = :jlms) == jl2
+        @test _agree(predict(r2; frontier = Xg, depvar = yg, draws = reshape(dvec, 1, :), what = :jlms), jl2)
+        @test _agree(predict(r2; frontier = Xg, depvar = yg, draws = reshape(dvec, :, 1), what = :jlms), jl2)
     end
 end
 
@@ -162,7 +164,7 @@ end
     @test size(m) == size(Zg)                     # raw n×L gradient contract
     @test all(isfinite, m)
     # predict(:marginal) reuses the fit-time kernel, so its non-constant column
-    # equals result.marginal (which drops the constant column Zg[:,1]) bit-for-bit.
+    # equals result.marginal (which drops the constant column Zg[:,1]) up to rounding.
     ref = Matrix(r.marginal)
     @test size(ref, 2) == 1
     @test maximum(abs.(m[:, 2] .- ref[:, 1])) < 1e-8

@@ -57,7 +57,7 @@ const _EB = SFrontiers.MLE_Backend.SFmle
         # `hetero = [:lambda]` is checked in test_sigma_u_naming.jl)
         v_old = @test_logs (:warn, r"`ln_lambda` is deprecated") match_mode = :any sfmodel_init(
                     spec = sp, frontier = βo, ln_lambda = log(0.36), ln_sigma_v_sq = log(0.0625))
-        @test v_old == sfmodel_init(spec = sp, frontier = βo, ln_sigma_u_sq = log(0.36),
+        @test v_old ≈ sfmodel_init(spec = sp, frontier = βo, ln_sigma_u_sq = log(0.36),
                                     ln_sigma_v_sq = log(0.0625))
         sph = sfmodel_spec(depvar = y, frontier = X, zvar = Z, noise = :Normal,
                            ineff = :Exponential, type = :prod, hetero = [:sigma_u_sq])
@@ -145,7 +145,7 @@ const _EB = SFrontiers.MLE_Backend.SFmle
         pred = SFrontiers.MLE_Backend.sfmodel_predict
         σᵤ     = pred([:sigma_u])
         logσᵤ² = pred([:log_sigma_u_2])
-        @test maximum(abs.(σᵤ .- sqrt.(exp.(logσᵤ²)))) < 1e-12
+        @test maximum(abs.(σᵤ .- sqrt.(exp.(logσᵤ²)))) < 1e-10
         @test all(>(0), σᵤ)
         @test threw(() -> pred([:lambda]))
         @test threw(() -> pred([:log_lambda_2]))

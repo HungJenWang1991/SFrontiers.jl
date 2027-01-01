@@ -188,9 +188,6 @@ function _ref_panel_nll(spec::_PBR._PanelInternalSpec{T}, p::AbstractVector{P};
     end
 end
 
-# Bit-for-bit equality of two numbers or arrays (of floats or ForwardDiff duals).
-_same_bits(x, y) = size(x) == size(y) && reinterpret(UInt8, vec(collect(x))) == reinterpret(UInt8, vec(collect(y)))
-
 # Bytes allocated by one call of f, after two warm-up calls: the smallest of three readings. @allocated
 # reads a process-wide counter, so bytes allocated meanwhile by something else (a finalizer run by a
 # collection, another thread) can add to a single reading; what f itself allocates is in every reading.

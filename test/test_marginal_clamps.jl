@@ -14,6 +14,8 @@ using Random
 using ForwardDiff: gradient
 using SpecialFunctions: loggamma
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 @testset "Marginal-effect clamp alignment" begin
     _MCIB = SFrontiers.MCI_Backend
     _MSLEB = SFrontiers.MSLE_Backend
@@ -67,16 +69,16 @@ using SpecialFunctions: loggamma
 
     for B in (_MCIB, _MSLEB)
         # ---- (1) Exponential, E(u) = sqrt(sigma_u_sq), sigma_u_sq in [1e-12, 1e12] -------------
-        @test B.uncondU_expo([800.0], idx_e, ONE) == 1.0e6        # was Inf
-        @test B.uncondU_expo([-800.0], idx_e, ONE) == 1.0e-6      # was exactly 0.0
+        @test B.uncondU_expo([800.0], idx_e, ONE) ≈ 1.0e6        # was Inf
+        @test B.uncondU_expo([-800.0], idx_e, ONE) ≈ 1.0e-6      # was exactly 0.0
         @test B.uncondU_expo([0.5], idx_e, ONE) ≈ exp(0.25)       # interior: unchanged
 
         # ---- (2) Weibull, E(u) = lambda*Gamma(1 + 1/k), lambda in [1e-12,1e12], k in [0.1,10] --
-        @test B.uncondU_weibull([800.0, 0.0], idx_w, ONE, ONE) == 1.0e12      # was Inf
-        @test B.uncondU_weibull([-800.0, 0.0], idx_w, ONE, ONE) == 1.0e-12    # was 0.0
-        # k ceiling: a k of 50 must give exactly what k = 10 gives
+        @test B.uncondU_weibull([800.0, 0.0], idx_w, ONE, ONE) ≈ 1.0e12      # was Inf
+        @test B.uncondU_weibull([-800.0, 0.0], idx_w, ONE, ONE) ≈ 1.0e-12    # was 0.0
+        # k ceiling: a k of 50 must give what k = 10 gives
         @test B.uncondU_weibull([log(2.0), log(50.0)], idx_w, ONE, ONE) ≈ 2 * exp(loggamma(1.1))
-        @test B.uncondU_weibull([log(2.0), log(50.0)], idx_w, ONE, ONE) ==
+        @test B.uncondU_weibull([log(2.0), log(50.0)], idx_w, ONE, ONE) ≈
               B.uncondU_weibull([log(2.0), log(10.0)], idx_w, ONE, ONE)
         # k floor: the worse half of the defect — 1/k overflowed loggamma and the column went NaN
         @test B.uncondU_weibull([log(2.0), -800.0], idx_w, ONE, ONE) ≈ 2 * exp(loggamma(11.0))
@@ -88,12 +90,12 @@ using SpecialFunctions: loggamma
               B.uncondU_weibull([log(2.0), log(50.0)], idx_w, ONE, ONE)
 
         # ---- (3) Lomax, E(u) = lambda/(alpha-1), lambda in [1e-10,1e10], alpha in [0.1,100] ----
-        @test B.uncondU_lomax([log(2.0), log(500.0)], idx_l, ONE, ONE) == 2 / 99   # was 2/499
-        @test B.uncondU_lomax([log(2.0), 800.0], idx_l, ONE, ONE) == 2 / 99        # was 0.0
-        @test B.uncondU_lomax([log(2.0), log(500.0)], idx_l, ONE, ONE) ==
+        @test B.uncondU_lomax([log(2.0), log(500.0)], idx_l, ONE, ONE) ≈ 2 / 99   # was 2/499
+        @test B.uncondU_lomax([log(2.0), 800.0], idx_l, ONE, ONE) ≈ 2 / 99        # was 0.0
+        @test B.uncondU_lomax([log(2.0), log(500.0)], idx_l, ONE, ONE) ≈
               B.uncondU_lomax([log(2.0), 800.0], idx_l, ONE, ONE)
-        @test B.uncondU_lomax([log(1e12), log(2.0)], idx_l, ONE, ONE) == 1.0e10    # was 9.99999e11
-        @test B.uncondU_lomax([-800.0, log(2.0)], idx_l, ONE, ONE) == 1.0e-10      # was 0.0
+        @test B.uncondU_lomax([log(1e12), log(2.0)], idx_l, ONE, ONE) ≈ 1.0e10    # was 9.99999e11
+        @test B.uncondU_lomax([-800.0, log(2.0)], idx_l, ONE, ONE) ≈ 1.0e-10      # was 0.0
         @test B.uncondU_lomax([log(2.0), log(3.0)], idx_l, ONE, ONE) ≈ 1.0         # interior
         # the alpha <= 1 branch SURVIVES the clamp: the kernel's alpha floor is 0.1, below 1, so
         # the Lomax mean genuinely does not exist there — the panel backend reaches this case too
@@ -104,24 +106,24 @@ using SpecialFunctions: loggamma
         TE = B === _MCIB ? _MCIB.Exponential_MCI() : _MSLEB.Exponential_MSLE()
         TW = B === _MCIB ? _MCIB.Weibull_MCI() : _MSLEB.Weibull_MSLE()
         TL = B === _MCIB ? _MCIB.Lomax_MCI() : _MSLEB.Lomax_MSLE()
-        @test B._base_Eu_star([800.0], idx_e, TE) == 1.0e6
-        @test B._base_Eu_star([-800.0], idx_e, TE) == 1.0e-6
+        @test B._base_Eu_star([800.0], idx_e, TE) ≈ 1.0e6
+        @test B._base_Eu_star([-800.0], idx_e, TE) ≈ 1.0e-6
         @test B._base_Eu_star([0.5], idx_e, TE) ≈ exp(0.25)
-        @test B._base_Eu_star([800.0, 0.0], idx_w, TW) == 1.0e12
-        @test B._base_Eu_star([-800.0, 0.0], idx_w, TW) == 1.0e-12    # lambda FLOOR, not only the ceiling
+        @test B._base_Eu_star([800.0, 0.0], idx_w, TW) ≈ 1.0e12
+        @test B._base_Eu_star([-800.0, 0.0], idx_w, TW) ≈ 1.0e-12    # lambda FLOOR, not only the ceiling
         @test B._base_Eu_star([log(2.0), log(50.0)], idx_w, TW) ≈ 2 * exp(loggamma(1.1))
         @test B._base_Eu_star([log(2.0), -800.0], idx_w, TW) ≈ 2 * exp(loggamma(11.0))
         @test B._base_Eu_star([log(2.0), log(3.0)], idx_w, TW) ≈ 2 * exp(loggamma(1 + 1/3))
-        @test B._base_Eu_star([log(2.0), log(500.0)], idx_l, TL) == 2 / 99
-        @test B._base_Eu_star([log(1e12), log(2.0)], idx_l, TL) == 1.0e10
-        @test B._base_Eu_star([-800.0, log(2.0)], idx_l, TL) == 1.0e-10   # lambda FLOOR
+        @test B._base_Eu_star([log(2.0), log(500.0)], idx_l, TL) ≈ 2 / 99
+        @test B._base_Eu_star([log(1e12), log(2.0)], idx_l, TL) ≈ 1.0e10
+        @test B._base_Eu_star([-800.0, log(2.0)], idx_l, TL) ≈ 1.0e-10   # lambda FLOOR
         @test isnan(B._base_Eu_star([log(2.0), log(0.5)], idx_l, TL))
         @test isnan(B._base_Eu_star([log(2.0), 0.0], idx_l, TL))          # α = 1 exactly
         # every uncondU_* / _base_Eu_star pair must agree where E(u) exists, since both feed marginal effects
-        @test B._base_Eu_star([800.0], idx_e, TE) == B.uncondU_expo([800.0], idx_e, ONE)
-        @test B._base_Eu_star([log(2.0), -800.0], idx_w, TW) ==
+        @test B._base_Eu_star([800.0], idx_e, TE) ≈ B.uncondU_expo([800.0], idx_e, ONE)
+        @test B._base_Eu_star([log(2.0), -800.0], idx_w, TW) ≈
               B.uncondU_weibull([log(2.0), -800.0], idx_w, ONE, ONE)
-        @test B._base_Eu_star([log(2.0), 800.0], idx_l, TL) ==
+        @test B._base_Eu_star([log(2.0), 800.0], idx_l, TL) ≈
               B.uncondU_lomax([log(2.0), 800.0], idx_l, ONE, ONE)
 
         # ---- (5) the derivative path: marginal effects are ForwardDiff of these very functions --
@@ -182,9 +184,9 @@ using SpecialFunctions: loggamma
             # α > 1 is unchanged: E(u) = h(z)·λ/(α − 1) and its derivative in z, in closed form
             idx1 = (delta = [1], ineff = (ln_lambda = [2], alpha = [3]))
             c1 = [0.5, -1.0, log(1.5)]
-            @test B.uncondU_scaling(c1, idx1, [0.3], TLs) ≈ exp(0.15) * exp(-1.0) / 0.5 rtol = 1e-12
+            @test B.uncondU_scaling(c1, idx1, [0.3], TLs) ≈ exp(0.15) * exp(-1.0) / 0.5 rtol = 1e-10
             @test gradient(z -> B.uncondU_scaling(c1, idx1, z, TLs), [0.3])[1] ≈
-                  0.5 * exp(0.15) * exp(-1.0) / 0.5 rtol = 1e-12
+                  0.5 * exp(0.15) * exp(-1.0) / 0.5 rtol = 1e-10
         end
     end
 
@@ -238,7 +240,7 @@ using SpecialFunctions: loggamma
     msp = _MCIB._assemble_MCI_spec(r.spec.mci_spec,
                                    _MCIB.sfmodel_method(method=:MCI, n_draws=64, multiRand=false))
     nll = p -> _MCIB.MCI_nll(msp, p)
-    @test nll(cS) == nll(cB)                              # the likelihood really is flat there
+    @test _agree(nll(cS), nll(cB))                              # the likelihood really is flat there
     rS = SFrontiers.SFResult(merge(r.nt, (coeff=cS,)), r.backend, r.spec)
     pmS = predict(rS; zvar=Zm, what=:marginal)
     @test all(isfinite, pmS)

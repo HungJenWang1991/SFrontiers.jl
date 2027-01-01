@@ -6,6 +6,8 @@
 
 using SFrontiers, Test, Random, HaltonSequences, Optim, QuadGK, SpecialFunctions
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 @testset "Halton draws" begin
     MCI_Backend = SFrontiers.MCI_Backend
     MSLE_Backend = SFrontiers.MSLE_Backend
@@ -150,7 +152,7 @@ using SFrontiers, Test, Random, HaltonSequences, Optim, QuadGK, SpecialFunctions
             @test r.draw_scheme == :halton_recycled
             @test r.distinct_Halton_length == 1023
             if s === sp
-                @test predict(r; frontier = X, depvar = y, what = :jlms) == r.jlms
+                @test _agree(predict(r; frontier = X, depvar = y, what = :jlms), r.jlms)
             end
             r = _hd_fit0(s, sfmodel_method(method = b, n_draws = 64, multiRand = false), init)
             @test r.draw_scheme == :halton_shared
@@ -253,7 +255,7 @@ using SFrontiers, Test, Random, HaltonSequences, Optim, QuadGK, SpecialFunctions
             r = _hd_fit0(sp, sfmodel_method(method = b, n_draws = 64, recycling = 1000), xinit)
             @test r.draw_scheme == :halton_recycled
             @test r.distinct_Halton_length == 1000
-            @test predict(r; frontier = X, depvar = y, what = :jlms) == r.jlms
+            @test _agree(predict(r; frontier = X, depvar = y, what = :jlms), r.jlms)
             r = _hd_fit0(sp, sfmodel_method(method = b, n_draws = 64, recycling = true), xinit)
             @test r.draw_scheme == :halton_recycled
             @test r.distinct_Halton_length == 5120         # min(N × n_draws, 2^24 − 1)

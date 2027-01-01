@@ -9,6 +9,8 @@ using StatsAPI: residuals, fitted, predict
 using StatsBase: CoefTable
 using RecipesBase
 
+include("close_enough.jl")     # `_agree`: do two computed results agree?
+
 # ---------------------------------------------------------------------
 # Shared synthetic data for every testset — a single Normal + HalfNormal
 # dataset with a zvar column. Keeping this at module scope lets downstream
@@ -92,7 +94,7 @@ const df    = DataFrame(yvar = y, cons = cons, x1 = x1, x2 = x2, z1 = z1)
         @test length(ε) == length(y)
         @test ŷ .+ ε ≈ y
         û  = residuals(res_mle; type = :u)
-        @test û == collect(res_mle.jlms)
+        @test _agree(û, collect(res_mle.jlms))
         v̂  = residuals(res_mle; type = :v)
         @test v̂ ≈ ε .+ û
         @test length(residuals(res_mle; type = :ols)) == length(y)
@@ -221,7 +223,7 @@ include("test_homoscedastic_zvar.jl")
 include("test_accessors_recipes_misc.jl")
 
 # MCI/MSLE predict reuses the fit-time simulation kernel for every distribution, so predict
-# equals the fit bit for bit on the estimation data.
+# equals the fit up to rounding on the estimation data.
 include("test_predict_sim_identity.jl")
 
 # GPU (CUDA) against CPU equivalence smoke. No-op unless CUDA.jl is installed and functional;

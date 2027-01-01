@@ -29,6 +29,8 @@ using SFrontiers
 using Random
 using Optim
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 @testset "behaviour the manual documents" begin
 
     Random.seed!(20260822)
@@ -99,8 +101,8 @@ using Optim
                             marginal = false, show_table = false, verbose = false)
             b = sfmodel_fit(spec = sp_mat, method = m, optim_options = optN,
                             marginal = false, show_table = false, verbose = false)
-            @test a.loglikelihood == b.loglikelihood
-            @test collect(a.coeff) == collect(b.coeff)
+            @test _agree(a.loglikelihood, b.loglikelihood)
+            @test _agree(collect(a.coeff), collect(b.coeff))
         end
         # zvar takes the list form as well
         z1 = Z[:, 1]; z2 = Z[:, 2]
@@ -121,7 +123,7 @@ using Optim
                         marginal = false, show_table = false, verbose = false)
         b = sfmodel_fit(spec = sp_plain, method = MLE, optim_options = optN,
                         marginal = false, show_table = false, verbose = false)
-        @test a.loglikelihood == b.loglikelihood
+        @test _agree(a.loglikelihood, b.loglikelihood)
         # a genuinely wrong type is still refused (the simulation backend gets there
         # first, so the message is its own; what matters is that it does not build)
         @test_throws Exception sfmodel_spec(

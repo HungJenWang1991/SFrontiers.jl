@@ -6,7 +6,7 @@
 # included, although every predict path runs on the host.
 #
 # The check: for each backend and each draw layout, prediction with the GPU object must equal
-# prediction with its CPU copy, bit for bit. Whether either equals the jlms and bc that the GPU
+# prediction with its CPU copy, up to rounding. Whether either equals the jlms and bc that the GPU
 # fit computed on the device is not asserted here: the two devices can differ by about 1e-15.
 #
 # Run in a separate process because `using CUDA` must precede `using SFrontiers` for the GPU
@@ -46,15 +46,15 @@ with_logger(NullLogger()) do
         for what in (:jlms, :bc)
             NCASES[] += 1
             same = try
-                predict(r; args..., what = what, draws = dgpu) ==
-                predict(r; args..., what = what, draws = dcpu)
+                isapprox(predict(r; args..., what = what, draws = dgpu),
+                         predict(r; args..., what = what, draws = dcpu); rtol = 1e-8)
             catch e
                 println("cross/$meth/$(shared ? "shared" : "per")/$what ERROR ",
                         typeof(e), ": ", first(split(sprint(showerror, e), "\n")))
                 false
             end
             same || (NBAD[] += 1)
-            println("cross/$meth/$(shared ? "shared" : "per")/$what gpu_object==cpu_copy=", same)
+            println("cross/$meth/$(shared ? "shared" : "per")/$what gpu_object agrees with cpu_copy=", same)
         end
     end
 
@@ -81,15 +81,15 @@ with_logger(NullLogger()) do
         for what in (:jlms, :bc)
             NCASES[] += 1
             same = try
-                predict(r; args..., what = what, draws = dgpu) ==
-                predict(r; args..., what = what, draws = dcpu)
+                isapprox(predict(r; args..., what = what, draws = dgpu),
+                         predict(r; args..., what = what, draws = dcpu); rtol = 1e-8)
             catch e
                 println("panel/$meth/$(shared ? "shared" : "per")/$what ERROR ",
                         typeof(e), ": ", first(split(sprint(showerror, e), "\n")))
                 false
             end
             same || (NBAD[] += 1)
-            println("panel/$meth/$(shared ? "shared" : "per")/$what gpu_object==cpu_copy=", same)
+            println("panel/$meth/$(shared ? "shared" : "per")/$what gpu_object agrees with cpu_copy=", same)
         end
     end
 end

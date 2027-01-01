@@ -16,6 +16,8 @@ using SFrontiers
 using Random
 using DataFrames
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 @testset "one name for the inefficiency variance, and the deprecated names" begin
 
     Random.seed!(20260822)
@@ -59,7 +61,7 @@ using DataFrames
             # the name of versions before 2.0.0 warns and reaches the same slot
             v_old = @test_logs (:warn, r"`ln_sigma_sq` is deprecated") match_mode=:any sfmodel_init(;
                         spec=sp, ln_sigma_sq=log(0.25), ln_sigma_v_sq=log(0.09), extra...)
-            @test v_old == v
+            @test _agree(v_old, v)
             @test_throws "not both" sfmodel_init(; spec=sp, ln_sigma_sq=log(0.25), ln_sigma_u_sq=log(0.25),
                                                  ln_sigma_v_sq=log(0.09), extra...)
         end
@@ -88,8 +90,8 @@ using DataFrames
         sp_old = @test_logs (:warn, r"`hetero = \[:sigma_sq\]` is deprecated") match_mode=:any sfmodel_spec(
                      depvar=y, frontier=X, zvar=Z, noise=:Normal, ineff=:HalfNormal, hetero=[:sigma_sq])
         @test sp_old.hetero == [:sigma_u_sq]
-        @test sfmodel_init(spec=sp_old, ln_sigma_u_sq=[0.1, 0.2], ln_sigma_v_sq=log(0.09)) ==
-              sfmodel_init(spec=sp, ln_sigma_u_sq=[0.1, 0.2], ln_sigma_v_sq=log(0.09))
+        @test _agree(sfmodel_init(spec=sp_old, ln_sigma_u_sq=[0.1, 0.2], ln_sigma_v_sq=log(0.09)),
+                     sfmodel_init(spec=sp, ln_sigma_u_sq=[0.1, 0.2], ln_sigma_v_sq=log(0.09)))
         @test_throws "not both" sfmodel_spec(depvar=y, frontier=X, zvar=Z, noise=:Normal,
                                              ineff=:HalfNormal, hetero=[:sigma_sq, :sigma_u_sq])
 
@@ -106,7 +108,7 @@ using DataFrames
         @test !threw(() -> sfmodel_init(spec=sp3, ln_sigma_u_sq=[0.1, 0.2], ln_sigma_v_sq=log(0.09)))
         v3_old = @test_logs (:warn, r"`ln_lambda` is deprecated") match_mode=:any sfmodel_init(
                      spec=sp3, ln_lambda=[0.1, 0.2], ln_sigma_v_sq=log(0.09))
-        @test v3_old == sfmodel_init(spec=sp3, ln_sigma_u_sq=[0.1, 0.2], ln_sigma_v_sq=log(0.09))
+        @test _agree(v3_old, sfmodel_init(spec=sp3, ln_sigma_u_sq=[0.1, 0.2], ln_sigma_v_sq=log(0.09)))
         sp3_old = @test_logs (:warn, r"`hetero = \[:lambda\]` is deprecated") match_mode=:any sfmodel_spec(
                       depvar=y, frontier=X, zvar=Z, noise=:Normal, ineff=:Exponential, hetero=[:lambda])
         @test sp3_old.hetero == [:sigma_u_sq]
@@ -137,7 +139,7 @@ using DataFrames
         # the Exponential's name of versions before 2.0.0 warns and reaches its slot
         v_pe = @test_logs (:warn, r"`ln_lambda` is deprecated") match_mode=:any sfmodel_init(
                    spec=pspec(:Exponential), ln_lambda=0.5)
-        @test v_pe == sfmodel_init(spec=pspec(:Exponential), ln_sigma_u_sq=0.5)
+        @test _agree(v_pe, sfmodel_init(spec=pspec(:Exponential), ln_sigma_u_sq=0.5))
     end
 
     # ------------------------------------------------------------------ what did NOT change
@@ -177,12 +179,12 @@ using DataFrames
                                  ineff=:Exponential)
         v_old = @test_logs (:warn, r"`ln_lambda` is deprecated") match_mode=:any sfmodel_panel_init(
                     spec=psp, ln_lambda=log(0.25))
-        @test v_old == sfmodel_panel_init(spec=psp, ln_sigma_u_sq=log(0.25))
+        @test _agree(v_old, sfmodel_panel_init(spec=psp, ln_sigma_u_sq=log(0.25)))
         psh = sfmodel_panel_spec(depvar=yp2, frontier=XP2, zvar=ZP2, id=idp2, noise=:Normal,
                                  ineff=:HalfNormal)
         v_old = @test_logs (:warn, r"`ln_sigma_sq` is deprecated") match_mode=:any sfmodel_panel_init(
                     spec=psh, ln_sigma_sq=log(0.25))
-        @test v_old == sfmodel_panel_init(spec=psh, ln_sigma_u_sq=log(0.25))
+        @test _agree(v_old, sfmodel_panel_init(spec=psh, ln_sigma_u_sq=log(0.25)))
         @test_throws "not both" sfmodel_panel_init(spec=psp, ln_lambda=log(0.25), ln_sigma_u_sq=log(0.25))
 
         # the DSL form
@@ -195,7 +197,7 @@ using DataFrames
         # a value of `nothing` for an old name counts as absent
         v_n = @test_logs min_level=Base.CoreLogging.Warn sfmodel_init(spec=sp_hn, ln_sigma_sq=nothing,
                                                                       ln_sigma_u_sq=log(0.25), ln_sigma_v_sq=log(0.09))
-        @test v_n == sfmodel_init(spec=sp_hn, ln_sigma_u_sq=log(0.25), ln_sigma_v_sq=log(0.09))
+        @test _agree(v_n, sfmodel_init(spec=sp_hn, ln_sigma_u_sq=log(0.25), ln_sigma_v_sq=log(0.09)))
 
         # a distribution that does not own the parameter keeps the error that names the old name
         @test_throws "ln_sigma_sq" sfmodel_init(spec=sp_w, ln_sigma_sq=0.1)

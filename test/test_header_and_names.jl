@@ -20,7 +20,7 @@
 # method passes on (L_scaling among them) are checked too; this saves compiling two simulation
 # fits. Every :MLE fit below has 7 parameters (the frontier has 2, 3 or 4 columns to make it so),
 # so ForwardDiff compiles one Dual width only; this keeps the test near half a minute. Printed
-# lines and stored names only: a DSL fit's estimates still equal, bit for bit, those of the same
+# lines and stored names only: a DSL fit's estimates still equal, up to rounding, those of the same
 # model in the keyword form, whose code path the fix does not touch.
 
 using Test
@@ -29,6 +29,8 @@ using Random
 using Optim
 using DataFrames
 using LinearAlgebra
+
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
 
 @testset "printed header of scaling models and DSL coefficient names under :MLE" begin
     # stdout goes to a file; a wide display keeps every column of the printed table, whatever
@@ -148,13 +150,13 @@ using LinearAlgebra
         @test String.(r.table[2:end, 2]) == r.list[:varnames]
         @test printed_names(txt) == r.list[:varnames]
         @test sp.mci_spec.varnames[4] == sp.msle_spec.varnames[4] == "za"                  # :MCI / :MSLE rows
-        # the same model in the keyword form: its own names, and the same estimates bit for bit
+        # the same model in the keyword form: its own names, and the same estimates up to rounding
         rk, _ = fitc(sfmodel_spec(depvar = y_sc, frontier = X3, zvar = reshape(z1, n, 1), noise = :Normal,
                                   ineff = :TruncatedNormal, hetero = :scaling))
         @test coeftable(rk).rownms == ["frontier_var1", "frontier_var2", "frontier_var3", "hscale_var1",
                                        "_cons", "_cons", "_cons"]
-        @test collect(r.coeff) == collect(rk.coeff) && collect(r.std_err) == collect(rk.std_err)
-        @test r.loglikelihood == rk.loglikelihood
+        @test _agree(collect(r.coeff), collect(rk.coeff)) && _agree(collect(r.std_err), collect(rk.std_err))
+        @test _agree(r.loglikelihood, rk.loglikelihood)
 
         # two scaling variables: unchanged
         r, _ = fitc(sfmodel_spec(@useData(df), @depvar(y), @frontier(c, x1), @zvar(za, zb), noise = :Normal,

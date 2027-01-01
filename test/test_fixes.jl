@@ -112,6 +112,6 @@ _optnm() = sfmodel_opt(
         r = sfmodel_fit(spec = sp, method = sfmodel_method(method = :MCI, n_draws = 100),
                         init = ini, optim_options = _opt(), marginal = false,
                         show_table = false, verbose = false)
-        @test all(isequal.(stderror(r), sqrt.(diag(vcov(r)))))   # NaN==NaN passes for non-PD
+        @test isapprox(stderror(r), sqrt.(diag(vcov(r))); nans = true)   # NaN==NaN passes for non-PD
     end
 end

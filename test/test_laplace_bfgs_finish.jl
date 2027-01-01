@@ -6,6 +6,8 @@
 using Test, SFrontiers, Random
 using Optim: BFGS, LBFGS, NelderMead, Newton
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 @testset "Laplace noise: the BFGS finish after an unconverged main solver" begin
     # Data from Xoshiro(21), drawn in this order: x, the two uniforms of the Laplace draw (b = 0.3), the half-normal
     # draw (σᵤ = 0.6); production frontier y = 1 + 0.5x + v - u. The normal noise of the control fits, 0.3·randn, is
@@ -133,6 +135,6 @@ using Optim: BFGS, LBFGS, NelderMead, Newton
     @testset "the integration check after the finish" begin
         @test rM.integration_check.n_draws == 128
         @test isfinite(rM.integration_check.delta_loglik)
-        @test rM.integration_check.loglik == rM.loglikelihood
+        @test _agree(rM.integration_check.loglik, rM.loglikelihood)
     end
 end

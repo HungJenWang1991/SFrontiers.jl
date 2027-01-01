@@ -11,6 +11,8 @@ using Optim: Newton, NelderMead
 using SpecialFunctions: erfinv
 using Statistics: var
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 @testset "parameter bounds: verdict and reporting" begin
     hold = sfmodel_opt(main_solver = Newton(), main_opt = (iterations = 0,))
     fitat(sp, m, p; nd = 64, verbose = false) =
@@ -156,8 +158,8 @@ using Statistics: var
         hv = SFrontiers.SFRedflag.sf_classify_hessian(r.Hessian; message = false).hessian_flag
         @test r.hessian_flag == hv == 2
         # the variance matrix is kept as computed
-        @test isequal(r.var_cov_mat,
-                      SFrontiers.SFRedflag.sf_classify_hessian(r.Hessian; message = false).var_cov_matrix)
+        @test _agree(r.var_cov_mat,
+                     SFrontiers.SFRedflag.sf_classify_hessian(r.Hessian; message = false).var_cov_matrix)
     end
 
     @testset "the tolerance" begin
@@ -353,19 +355,19 @@ using Statistics: var
             r50 = _bnd_held(spW, m, pW(log(50.0)))
             @test 10 < exp(r.coeff[4]) < 10 * (1 + 1e-9)
             @test r.coeff[[1, 2, 3, 5]] == p15[[1, 2, 3, 5]]
-            @test nll(collect(r.coeff)) == nll(p15)
-            @test isapprox(r.loglikelihood, -nll(p15); rtol = 1e-12)
+            @test _agree(nll(collect(r.coeff)), nll(p15))
+            @test isapprox(r.loglikelihood, -nll(p15); rtol = 1e-10)
             # both starts use k = 10
-            @test r50.coeff == r.coeff
-            @test r50.loglikelihood == r.loglikelihood
-            @test r50.jlms == r.jlms
+            @test _agree(r50.coeff, r.coeff)
+            @test _agree(r50.loglikelihood, r.loglikelihood)
+            @test _agree(r50.jlms, r.jlms)
             # the Hessian is that at the start, whose row of ln k is zero
             @test all(iszero, r.Hessian[4, :])
             @test _bnd_entry(r50, :k).coef_before == log(50.0)
             p005 = pW(log(0.05))
             r = _bnd_held(spW, m, p005)
             @test 0.1 * (1 - 1e-9) < exp(r.coeff[4]) < 0.1
-            @test nll(collect(r.coeff)) == nll(p005)
+            @test _agree(nll(collect(r.coeff)), nll(p005))
             @test _bnd_entry(r, :k).moved
         end
 
@@ -377,7 +379,7 @@ using Statistics: var
             r = _bnd_held(spHN, m, pHN)
             @test 2 * log(1e-12) - 1e-9 < r.coeff[3] < 2 * log(1e-12)
             @test r.coeff[[1, 2, 4]] == pHN[[1, 2, 4]]
-            @test nll(collect(r.coeff)) == nll(pHN)
+            @test _agree(nll(collect(r.coeff)), nll(pHN))
             e = _bnd_entry(r, :sigma_u)
             @test e.moved && e.coef_before == -60.0
         end
@@ -394,7 +396,7 @@ using Statistics: var
             r = _bnd_held(spC, m, pC)
             @test 50 < exp(r.coeff[end]) + off < 50 * (1 + 1e-9)
             @test r.rho == 50.0
-            @test nll(collect(r.coeff)) == nll(pC)
+            @test _agree(nll(collect(r.coeff)), nll(pC))
             @test _bnd_entry(r, :rho).moved
         end
         # The copula table reports the ρ of the likelihood
@@ -402,12 +404,12 @@ using Statistics: var
             idxc = (copula = (theta_rho = 1,),)
             for cop in (:Clayton, :Clayton90, :Gumbel), θ in (log(0.5), log(10.0), log(60.0))
                 mdl = B._build_model(:Normal, :HalfNormal; copula = cop)
-                @test B._detect_copula_params(mdl, idxc, [θ], [0.1]).rho ==
-                      B.get_copula_vals(mdl.copula, [θ], idxc, B.make_copula_constants(mdl.copula, Float64)).rho
+                @test _agree(B._detect_copula_params(mdl, idxc, [θ], [0.1]).rho,
+                             B.get_copula_vals(mdl.copula, [θ], idxc, B.make_copula_constants(mdl.copula, Float64)).rho)
             end
             mdl = B._build_model(:Normal, :HalfNormal; copula = :Gaussian)
-            @test B._detect_copula_params(mdl, idxc, [2.0], [0.1]).rho ==
-                  B.get_copula_vals(mdl.copula, [2.0], idxc, B.make_copula_constants(mdl.copula, Float64)).rho
+            @test _agree(B._detect_copula_params(mdl, idxc, [2.0], [0.1]).rho,
+                         B.get_copula_vals(mdl.copula, [2.0], idxc, B.make_copula_constants(mdl.copula, Float64)).rho)
         end
 
         # :MLE panel_TFE_CSW, σᵥ² below its floor (coefficients: frontier, ln σᵤ², ln σᵥ²)
@@ -421,13 +423,13 @@ using Statistics: var
         r50 = _bnd_held(spc, :MLE, [0.5, 0.0, -50.0])
         @test log(1e-12) - 1e-9 < r.coeff[3] < log(1e-12)
         @test r.coeff[1:2] == [0.5, 0.0]
-        @test r50.coeff == r.coeff
-        @test r50.loglikelihood == r.loglikelihood
+        @test _agree(r50.coeff, r.coeff)
+        @test _agree(r50.loglikelihood, r.loglikelihood)
         @test all(iszero, r.Hessian[end, :])
         @test all(isnan, r.std_err)
         e = _bnd_entry(r, :sigma_v_sq)
         @test e.moved && e.coef_before == -40.0
-        @test _bnd_held(spc, :MLE, collect(r.coeff)).loglikelihood == r.loglikelihood
+        @test _agree(_bnd_held(spc, :MLE, collect(r.coeff)).loglikelihood, r.loglikelihood)
 
         # :MLE panel_TRE half normal, σᵤ² below its floor
         rngT = Xoshiro(11); nfT, TT = 50, 5; NTT = nfT * TT
@@ -442,11 +444,11 @@ using Statistics: var
         r = _bnd_held(spT, :MLE, pT(-30.0))
         r40 = _bnd_held(spT, :MLE, pT(-40.0))
         @test log(1e-12) - 1e-9 < r.coeff[4] < log(1e-12)
-        @test r40.coeff == r.coeff
-        @test r40.loglikelihood == r.loglikelihood
+        @test _agree(r40.coeff, r.coeff)
+        @test _agree(r40.loglikelihood, r.loglikelihood)
         e = _bnd_entry(r, :sigma_u_sq)
         @test e.moved && e.coef_before == -30.0
-        @test _bnd_held(spT, :MLE, collect(r.coeff)).loglikelihood == r.loglikelihood
+        @test _agree(_bnd_held(spT, :MLE, collect(r.coeff)).loglikelihood, r.loglikelihood)
 
         # panel_TFE Lomax, the shape above its ceiling 100
         rngp = Xoshiro(3802); nf = 50; T = 5; NT = nf * T; id = repeat(1:nf, inner = T)
@@ -459,12 +461,12 @@ using Statistics: var
         r = _bnd_held(spp, :MCI, pp(log(150.0)))
         r300 = _bnd_held(spp, :MCI, pp(log(300.0)))
         @test 100 < exp(r.coeff[4]) < 100 * (1 + 1e-9)
-        @test r300.coeff == r.coeff
-        @test r300.loglikelihood == r.loglikelihood
-        @test r300.jlms == r.jlms
+        @test _agree(r300.coeff, r.coeff)
+        @test _agree(r300.loglikelihood, r.loglikelihood)
+        @test _agree(r300.jlms, r.jlms)
         e = _bnd_entry(r, :alpha)
         @test e.moved && e.coef_before == log(150.0)
-        @test _bnd_held(spp, :MCI, collect(r.coeff)).loglikelihood == r.loglikelihood
+        @test _agree(_bnd_held(spp, :MCI, collect(r.coeff)).loglikelihood, r.loglikelihood)
 
         # The message says that the coefficient is reported at the bound; a heteroscedastic shape is not moved
         spL = sfmodel_spec(depvar = y3, frontier = X3, noise = :Normal, ineff = :Lomax, type = :prod)

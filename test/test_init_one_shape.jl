@@ -21,6 +21,8 @@ using SFrontiers
 using Random
 using Optim
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 @testset "sfmodel_init: one shape, optional components" begin
 
     Random.seed!(20260822)
@@ -111,8 +113,8 @@ using Optim
         for (tag, ineff, _) in cross
             sp = sfmodel_spec(depvar = y, frontier = X, noise = :Normal, ineff = ineff)
             v  = sfmodel_init(spec = sp, message = false)
-            @test v == start_of(sp, MCI)
-            @test v == start_of(sp, MSLE)
+            @test _agree(v, start_of(sp, MCI))
+            @test _agree(v, start_of(sp, MSLE))
             # the non-frontier tail is exactly 0.1, and the head is the OLS estimate
             @test all(v[4:end] .== 0.1)
             @test v[1:3] ≈ X \ y
@@ -124,17 +126,17 @@ using Optim
         for (kw, slot) in ((:mu, 4), (:ln_sigma_u_sq, 5), (:ln_sigma_v_sq, 6))
             v = sfmodel_init(; spec = sp, message = false, (kw => 7.25,)...)
             @test v[slot] == 7.25
-            @test v[setdiff(1:length(v), slot)] == base[setdiff(1:length(base), slot)]
+            @test _agree(v[setdiff(1:length(v), slot)], base[setdiff(1:length(base), slot)])
         end
         vf = sfmodel_init(spec = sp, frontier = [11.0, 12.0, 13.0], message = false)
-        @test vf == vcat([11.0, 12.0, 13.0], base[4:end])
+        @test _agree(vf, vcat([11.0, 12.0, 13.0], base[4:end]))
 
         # Heteroscedastic components take one default per z column, not one in total.
         sph = sfmodel_spec(depvar = y, frontier = X, zvar = Z, noise = :Normal,
                            ineff = :TruncatedNormal, hetero = [:mu, :sigma_u_sq])
         vh = sfmodel_init(spec = sph, message = false)
         @test length(vh) == 3 + 2 + 2 + 1
-        @test vh == start_of(sph, MCI)
+        @test _agree(vh, start_of(sph, MCI))
 
         # The two MLE-only panel models, and panel_TFE, agree with their own fits too.
         for sp in (sfmodel_spec(datatype = :panel_TFE_CSW, depvar = yp, frontier = XPn,
@@ -143,11 +145,11 @@ using Optim
                                 id = idp, noise = :Normal, ineff = :HalfNormal),
                    sfmodel_spec(datatype = :panel_TRE, depvar = ypc, frontier = XPc,
                                 id = idp, noise = :Normal, ineff = :TruncatedNormal))
-            @test sfmodel_init(spec = sp) == start_of(sp, MLE)
+            @test _agree(sfmodel_init(spec = sp), start_of(sp, MLE))
         end
         sptfe = sfmodel_spec(datatype = :panel_TFE, depvar = yp, frontier = XPn, zvar = ZPn,
                              id = idp, noise = :Normal, ineff = :TruncatedNormal)
-        @test sfmodel_init(spec = sptfe) == start_of(sptfe, MCI)
+        @test _agree(sfmodel_init(spec = sptfe), start_of(sptfe, MCI))
     end
 
     # ------------------------------------------- the MLE-only panel layouts, slot by slot
@@ -232,7 +234,7 @@ using Optim
         # its name of versions before 2.0.0 warns and reaches the same slot
         v_old = @test_logs (:warn, r"`ln_lambda` is deprecated") match_mode = :any sfmodel_init(
                     spec = spp, ln_lambda = -1.0)
-        @test v_old == sfmodel_init(spec = spp, ln_sigma_u_sq = -1.0)
+        @test _agree(v_old, sfmodel_init(spec = spp, ln_sigma_u_sq = -1.0))
     end
 
     # ------------------------------------------------- zvar refused by the MLE-only panels

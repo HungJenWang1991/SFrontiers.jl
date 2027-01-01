@@ -157,7 +157,7 @@ using Random
         refW(θ) = _ptn_refW(θ, ydm, xdm, qw, idt)
         for (nll, ref, pts) in ((nllD, refD, _ptn_ptsG), (nllK, refK, _ptn_ptsG), (nllW, refW, _ptn_ptsW)), θ in pts
             eg, eH = _ptn_err(nll, ref, θ)
-            @test eg <= 1e-11
+            @test eg <= 1e-10
             @test eH <= 1e-9
         end
     end

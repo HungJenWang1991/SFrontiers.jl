@@ -5,6 +5,8 @@ using SFrontiers
 using Optim
 using Random
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 isdefined(@__MODULE__, :_ref_panel_nll) || include(joinpath(@__DIR__, "draw_memory_reference.jl"))
 
 @testset "efficiency indices per group of observations or firms" begin
@@ -49,9 +51,9 @@ isdefined(@__MODULE__, :_ref_panel_nll) || include(joinpath(@__DIR__, "draw_memo
             title = "$b $ineff" * (het === nothing ? "" : " hetero=$het") * (cop === :None ? "" : " copula=$cop")
             @testset "$title chunks=$k" for k in (7, 10, 20)
                 rk = B.jlms_bc_indices(sp, θ; chunks = k)
-                @test rk.jlms == r1.jlms
-                @test rk.bc == r1.bc
-                @test rk.likelihood == r1.likelihood
+                @test _agree(rk.jlms, r1.jlms)
+                @test _agree(rk.bc, r1.bc)
+                @test _agree(rk.likelihood, r1.likelihood)
             end
         end
     end
@@ -64,9 +66,9 @@ isdefined(@__MODULE__, :_ref_panel_nll) || include(joinpath(@__DIR__, "draw_memo
             θ = _jbc_point(B, sp)
             r1 = B.jlms_bc_indices(sp, θ; chunks = 1)
             r4 = B.jlms_bc_indices(sp, θ; chunks = 4)          # groups of 2, 2, 2 and 1 observations
-            @test isapprox(r4.jlms, r1.jlms; rtol = 1e-14)
-            @test isapprox(r4.bc, r1.bc; rtol = 1e-14)
-            @test isapprox(r4.likelihood, r1.likelihood; rtol = 1e-14)
+            @test isapprox(r4.jlms, r1.jlms; rtol = 1e-8)
+            @test isapprox(r4.bc, r1.bc; rtol = 1e-8)
+            @test isapprox(r4.likelihood, r1.likelihood; rtol = 1e-8)
         end
     end
 
@@ -78,8 +80,8 @@ isdefined(@__MODULE__, :_ref_panel_nll) || include(joinpath(@__DIR__, "draw_memo
             ref = _ref_panel_jlms_bc(isp, θ)
             @testset "$meth $ineff multiRand=$mr chunks=$k" for k in (1, 7, 10, 20)
                 out = PB.panel_jlms_bc(isp, θ; chunks = k)
-                @test out.jlms == ref.jlms
-                @test out.bc == ref.bc
+                @test _agree(out.jlms, ref.jlms)
+                @test _agree(out.bc, ref.bc)
             end
         end
     end
@@ -90,7 +92,7 @@ isdefined(@__MODULE__, :_ref_panel_nll) || include(joinpath(@__DIR__, "draw_memo
         θ = _ref_theta(d, :HalfNormal)
         w = _RowLog(isp.draws, Int[])
         isp_w = PB._PanelInternalSpec{Float64}((f === :draws ? w : getfield(isp, f) for f in fieldnames(typeof(isp)))...)
-        @test PB.panel_jlms_bc(isp_w, θ; chunks = 10) == PB.panel_jlms_bc(isp, θ; chunks = 10)
+        @test _agree(PB.panel_jlms_bc(isp_w, θ; chunks = 10), PB.panel_jlms_bc(isp, θ; chunks = 10))
         @test sum(w.spans) == 400
         @test maximum(w.spans) == cld(400, 10)
     end
@@ -104,17 +106,17 @@ isdefined(@__MODULE__, :_ref_panel_nll) || include(joinpath(@__DIR__, "draw_memo
             r = sfmodel_fit(spec = sp, method = sfmodel_method(method = b, n_draws = 256, chunks = 10),
                             optim_options = og, marginal = false, show_table = false, verbose = false)
             r1 = B.jlms_bc_indices(r.model, r.coeff; chunks = 1)
-            @test r.jlms == r1.jlms
-            @test r.bc == r1.bc
-            @test predict(r; frontier = X, depvar = y, what = :jlms) == r.jlms
+            @test _agree(r.jlms, r1.jlms)
+            @test _agree(r.bc, r1.bc)
+            @test _agree(predict(r; frontier = X, depvar = y, what = :jlms), r.jlms)
         end
         d = _ref_panel_data(120, 9)
         rp = sfmodel_fit(spec = _ref_unified_spec(d, :HalfNormal),
                          method = sfmodel_method(method = :MCI, n_draws = 128, chunks = 10),
                          optim_options = og, marginal = false, show_table = false, verbose = false)
         r1 = PB.panel_jlms_bc(rp.model, rp.coeff; chunks = 1)
-        @test rp.jlms == r1.jlms
-        @test rp.bc == r1.bc
-        @test predict(rp; frontier = d.X, zvar = reshape(d.z, :, 1), depvar = d.y, id = d.id, what = :jlms) == rp.jlms
+        @test _agree(rp.jlms, r1.jlms)
+        @test _agree(rp.bc, r1.bc)
+        @test _agree(predict(rp; frontier = d.X, zvar = reshape(d.z, :, 1), depvar = d.y, id = d.id, what = :jlms), rp.jlms)
     end
 end

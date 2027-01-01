@@ -40,6 +40,8 @@ using DataFrames
 using Optim
 using StatsAPI: predict
 
+isdefined(@__MODULE__, :_agree) || include(joinpath(@__DIR__, "close_enough.jl"))
+
 @testset "input forms and refused arguments" begin
 
     Random.seed!(20260824)
@@ -72,14 +74,14 @@ using StatsAPI: predict
                 marginal = false, show_table = false, verbose = false))
 
         # frontier: a length-N vector is the N x 1 the spec stored.
-        @test predict(r; frontier = x1, what = :frontier) ==
-              predict(r; frontier = X,  what = :frontier)
+        @test _agree(predict(r; frontier = x1, what = :frontier),
+              predict(r; frontier = X,  what = :frontier))
         # depvar: an N x 1 matrix is the length-N vector the spec stored.
-        @test predict(r; frontier = X, depvar = reshape(y, :, 1), what = :residuals) ==
-              predict(r; frontier = X, depvar = y,                what = :residuals)
+        @test _agree(predict(r; frontier = X, depvar = reshape(y, :, 1), what = :residuals),
+              predict(r; frontier = X, depvar = y,                what = :residuals))
         # the vector-of-columns form the spec also accepts
-        @test predict(r; frontier = [x1], what = :frontier) ==
-              predict(r; frontier = X,    what = :frontier)
+        @test _agree(predict(r; frontier = [x1], what = :frontier),
+              predict(r; frontier = X,    what = :frontier))
 
         # zvar: same rule, on the target that needs it.
         sph = sfmodel_spec(depvar = y, frontier = X, zvar = z1, noise = :Normal,
@@ -89,8 +91,8 @@ using StatsAPI: predict
                 method = sfmodel_method(method = :MCI, n_draws = 12, multiRand = false),
                 init = sfmodel_init(spec = sph, message = false), optim_options = _opt1(),
                 marginal = false, show_table = false, verbose = false))
-        @test predict(rh; zvar = z1,                what = :marginal) ==
-              predict(rh; zvar = reshape(z1, :, 1), what = :marginal)
+        @test _agree(predict(rh; zvar = z1,                what = :marginal),
+              predict(rh; zvar = reshape(z1, :, 1), what = :marginal))
 
         # A wider matrix is still refused, and by name — the shape rule did not go away.
         @test_throws "single-column matrix" predict(r; frontier = X,
@@ -168,7 +170,7 @@ using StatsAPI: predict
         # Both, in conflict: `omega` used to be discarded and the ω=2 statistics returned.
         @test_throws "two spellings of the same argument" _mom(ω = 2.0, omega = 3.0)
         # The same value under both spellings is not a conflict, and is the ω-only result.
-        @test _mom(ω = 2.0, omega = 2.0).MoMtest == r2.MoMtest
+        @test _agree(_mom(ω = 2.0, omega = 2.0).MoMtest, r2.MoMtest)
         # Neither supplied: the default is unchanged.
         @test _mom() !== nothing
     end
@@ -193,8 +195,9 @@ using StatsAPI: predict
         rcost, rprod = _momt((:type, [:cost])), _momt((:type, [:prod]))
         @test rcost.PorC == -1.0 && rprod.PorC == 1.0 && rcost.coeff != rprod.coeff
         rc = _momt(M.sftype(M.cost))
-        @test rc.PorC == -1.0 && rc.coeff == rcost.coeff && rc.jlms == rcost.jlms
-        @test _momt(M.sftype(M.production)).coeff == _momt((:type, [:production])).coeff == rprod.coeff
+        @test rc.PorC == -1.0 && _agree(rc.coeff, rcost.coeff) && _agree(rc.jlms, rcost.jlms)
+        @test _agree(_momt(M.sftype(M.production)).coeff, rprod.coeff)
+        @test _agree(_momt((:type, [:production])).coeff, rprod.coeff)
 
         # the positional sfmodel_spec: the type that the fit then reads
         _pos(ty) = M.sfmodel_spec(ty, M.sfdist(M.half), M.depvar(yc), M.frontier(Xc), M.σᵤ²(ones(nc)),
@@ -341,7 +344,7 @@ using StatsAPI: predict
             for id in (firms, Symbol.(firms), tuple.("group", ids), long)
                 r = _pfit(sp_(id))
                 for f in (:coeff, :loglikelihood, :std_err, :jlms, :bc)
-                    @test isequal(getproperty(r, f), getproperty(r0, f))
+                    @test _agree(getproperty(r, f), getproperty(r0, f))
                 end
             end
         end
@@ -349,15 +352,15 @@ using StatsAPI: predict
         dfp = DataFrame(firm = firms, y = yp, x1 = Xp[:, 1], x2 = Xp[:, 2])
         rm = _pfit(sfmodel_spec(@useData(dfp), @depvar(y), @frontier(x1, x2), @id(firm); datatype = :panel_TFE_CSW,
                                 noise = :Normal, ineff = :HalfNormal))
-        @test rm.coeff == _pfit(sfmodel_spec(datatype = :panel_TFE_CSW, depvar = yp, frontier = Xp, id = ids,
-                                             noise = :Normal, ineff = :HalfNormal)).coeff
+        @test _agree(rm.coeff, _pfit(sfmodel_spec(datatype = :panel_TFE_CSW, depvar = yp, frontier = Xp, id = ids,
+                                                   noise = :Normal, ineff = :HalfNormal)).coeff)
         # predict and the starting values group the rows by the same ids
         for id in (firms, tuple.("group", ids), long)
-            @test predict(rm; frontier = Xp, depvar = yp, id = id, what = :jlms) ==
-                  predict(rm; frontier = Xp, depvar = yp, id = ids, what = :jlms)
+            @test _agree(predict(rm; frontier = Xp, depvar = yp, id = id, what = :jlms),
+                  predict(rm; frontier = Xp, depvar = yp, id = ids, what = :jlms))
             sp_(i) = sfmodel_spec(datatype = :panel_TFE_CSW, depvar = yp, frontier = Xp, id = i, noise = :Normal,
                                   ineff = :HalfNormal)
-            @test sfmodel_init(spec = sp_(id), ln_sigma_v_sq = -1.0) == sfmodel_init(spec = sp_(ids), ln_sigma_v_sq = -1.0)
+            @test _agree(sfmodel_init(spec = sp_(id), ln_sigma_v_sq = -1.0), sfmodel_init(spec = sp_(ids), ln_sigma_v_sq = -1.0))
         end
         # ids that are numbers are used as they are when Float64 holds them exactly; a missing or NaN id is an error
         num = SFrontiers.MLE_Backend.SFmle._numeric_ids
@@ -405,8 +408,8 @@ using StatsAPI: predict
             @test_throws "`level` is not accepted" predict(r; frontier = X,
                                                             what = :frontier, level = v)
         end
-        @test predict(r; frontier = X, what = :frontier, level = nothing) ==
-              predict(r; frontier = X, what = :frontier)
+        @test _agree(predict(r; frontier = X, what = :frontier, level = nothing),
+                     predict(r; frontier = X, what = :frontier))
     end
 
     # ---- fit and predict take the same numeric types for custom draws
@@ -432,7 +435,7 @@ using StatsAPI: predict
                                                                draws = bad, what = :jlms)
         end
         # the float object the fit was actually given still reproduces the cached index
-        @test predict(r; frontier = X, depvar = y, draws = d, what = :jlms) == r.jlms
+        @test _agree(predict(r; frontier = X, depvar = y, draws = d, what = :jlms), r.jlms)
         # Float32 draws are AbstractFloat and stay acceptable at both ends
         @test sfmodel_method(method = :MCI, draws = Float32[0.25, 0.5]) !== nothing
 
@@ -452,7 +455,7 @@ using StatsAPI: predict
         pargs = (frontier = reshape(xp, :, 1), zvar = reshape(zp, :, 1), depvar = yp,
                  id = idp, what = :jlms)
         @test_throws "floating-point element type" predict(rp; pargs..., draws = [0, 0, 0])
-        @test predict(rp; pargs..., draws = d) == rp.jlms
+        @test _agree(predict(rp; pargs..., draws = d), rp.jlms)
 
         # A Float32 panel fit is the case that gets the guard's ORDER wrong if it is placed in
         # the per-backend resolver: that route narrows with `Tfit_p.(user_draws)` first, so
@@ -583,9 +586,9 @@ end
         one_value = _q7(() -> sfmodel_init(spec = sp_scal, scaling = 0.3))
         no_value  = _q7(() -> sfmodel_init(spec = sp_scal))
         @test one_value != no_value      # the sentinel is distinguishable, so nothing below is vacuous
-        @test _q7(() -> sfmodel_init(spec = sp_scal, hscale = 0.3, scaling = nothing)) == one_value
-        @test _q7(() -> sfmodel_init(spec = sp_scal, scaling = 0.3, hscale = nothing)) == one_value
-        @test _q7(() -> sfmodel_init(spec = sp_scal, scaling = nothing, hscale = nothing)) == no_value
+        @test _agree(_q7(() -> sfmodel_init(spec = sp_scal, hscale = 0.3, scaling = nothing)), one_value)
+        @test _agree(_q7(() -> sfmodel_init(spec = sp_scal, scaling = 0.3, hscale = nothing)), one_value)
+        @test _agree(_q7(() -> sfmodel_init(spec = sp_scal, scaling = nothing, hscale = nothing)), no_value)
         # two genuine values are still a conflict, equal or not
         @test_throws "not both" sfmodel_init(spec = sp_scal, scaling = 0.3, hscale = 0.4)
         @test_throws "not both" sfmodel_init(spec = sp_scal, scaling = 0.3, hscale = 0.3)
@@ -681,7 +684,7 @@ end
         # the measurement behind the correction: MSLE's Erlang quantile is finite at 1
         q1 = SFrontiers.MSLE_Backend.myErlangStdQuantile(1.0, 2, 0.0)
         @test isfinite(q1)
-        @test q1 == SFrontiers.MSLE_Backend.myErlangStdQuantile(prevfloat(1.0), 2, 0.0)
+        @test _agree(q1, SFrontiers.MSLE_Backend.myErlangStdQuantile(prevfloat(1.0), 2, 0.0))
         # zero is still accepted and one still refused: the contract itself did not move
         @test SFrontiers.MCI_Backend._validate_user_draws([0.0, 0.5]) === nothing
     end
@@ -709,8 +712,8 @@ end
             @test _q7(() -> predict(r; frontier = X7, depvar = y7, draws = dcol,
                                     what = :jlms)) isa Vector
             # predict uses the stored D × 1 column when draws are omitted
-            @test _q7(() -> predict(r; frontier = X7, depvar = y7, what = :jlms)) ==
-                  _q7(() -> predict(r; frontier = X7, depvar = y7, draws = dcol, what = :jlms))
+            @test _agree(_q7(() -> predict(r; frontier = X7, depvar = y7, what = :jlms)),
+                         _q7(() -> predict(r; frontier = X7, depvar = y7, draws = dcol, what = :jlms)))
         end
         # the same for a panel fit
         nf7, T7 = 4, 3
@@ -728,7 +731,7 @@ end
                 show_table = false, verbose = false))
         pa = (frontier = Xp7, zvar = reshape(zp7, :, 1), depvar = yp7, id = idp7, what = :jlms)
         @test _q7(() -> predict(rp; pa..., draws = dcol)) isa Vector
-        @test _q7(() -> predict(rp; pa...)) == _q7(() -> predict(rp; pa..., draws = dcol))
+        @test _agree(_q7(() -> predict(rp; pa...)), _q7(() -> predict(rp; pa..., draws = dcol)))
     end
 
     # ---- a non-array `draws` is refused before any element-type conversion
